@@ -10,6 +10,7 @@
   let lastCompletedFEN = null;
   let bestmoveSkipCount = 0;
   let debugFEN = '-';
+  let queuedFEN = null;
 
   // Panel
   function createPanel() {
@@ -71,9 +72,20 @@
 
   function txt(id, s) { const e = document.getElementById(id); if (e) e.textContent = s; }
 
-  function analyzeFen(fen) {
-    if (!engine || !fen) return;
+  async function analyzeFen(fen) {
+    if (!fen) return;
+    if (!engine) {
+      await startEngine();
+      if (!engine) return;
+    }
     if (fen === lastCompletedFEN) { txt('poc-debug', '✓ zaten analiz edildi'); return; }
+
+    if (isAnalyzing) {
+      queuedFEN = fen;
+      engine.postMessage('stop');
+      txt('poc-debug', 'Analiz durduruluyor, yeni hamle kuyruğa alındı...');
+      return;
+    }
 
     lastSentFEN = fen;
     debugFEN = fen;
@@ -82,11 +94,6 @@
     txt('poc-status', 'Analiz ediliyor...');
 
     try {
-      if (isAnalyzing) {
-        bestmoveSkipCount = 1;
-        engine.postMessage('stop');
-      }
-      engine.postMessage('ucinewgame');
       engine.postMessage('position fen ' + fen);
       engine.postMessage('go depth 20 movetime 3000');
       isAnalyzing = true;
@@ -200,7 +207,12 @@
         if (msg === 'readyok') { txt('poc-status', 'Motor hazır'); return; }
         if (typeof msg === 'string' && msg.startsWith('bestmove')) {
           isAnalyzing = false;
-          if (bestmoveSkipCount > 0) { bestmoveSkipCount--; return; }
+          if (queuedFEN) {
+            const nextFEN = queuedFEN;
+            queuedFEN = null;
+            analyzeFen(nextFEN);
+            return;
+          }
           const bm = msg.split(' ')[1];
           if (bm && bm !== '(none)') {
             txt('poc-move', `Öneri: ${bm.substring(0,2)}-${bm.substring(2,4)}`);
@@ -222,7 +234,12 @@
           if (pv) txt('poc-pv', 'PV: ' + pv[1].substring(0, 60));
         }
       };
-      engine.onerror = () => { txt('poc-status', 'Motor hatası'); engine = null; };
+      engine.onerror = () => {
+        txt('poc-status', 'Motor hatası');
+        engine = null;
+        isAnalyzing = false;
+        queuedFEN = null;
+      };
       engine.postMessage('uci');
       engine.postMessage('isready');
       engine.postMessage('ucinewgame');
