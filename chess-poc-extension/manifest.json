@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Chess PoC - Security Research",
+  "version": "1.0",
+  "description": "Proof-of-concept: chess.com game state manipulation via browser extension",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.chess.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.chess.com/*"],
+      "js": ["tcn.js", "content.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["tcn.js", "inject.js"],
+      "matches": ["https://www.chess.com/*"]
+    }
+  ],
+  "action": {
+    "default_title": "Chess PoC",
+    "default_popup": "popup.html"
+  }
+}

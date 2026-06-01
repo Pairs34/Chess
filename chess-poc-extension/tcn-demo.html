@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Chess.com TCN Decoder - PoC</title>
+  <style>
+    body { font-family: 'Courier New', monospace; background: #1a1a2e; color: #eee; padding: 20px; max-width: 800px; margin: 0 auto; }
+    h1 { color: #e94560; }
+    .fen { color: #aaa; font-size: 12px; word-break: break-all; }
+    .moves { margin: 15px 0; }
+    .move { padding: 4px 0; border-bottom: 1px solid #333; }
+    .move-idx { color: #888; }
+    .move-white { color: #4ecca3; }
+    .move-black { color: #ffd460; }
+    .board { display: grid; grid-template-columns: repeat(8, 50px); gap: 0; margin: 20px 0; border: 2px solid #555; width: fit-content; }
+    .cell { width: 50px; height: 50px; display: flex; align-items: center; justify-content: center; font-size: 28px; }
+    .cell-light { background: #f0d9b5; }
+    .cell-dark { background: #b58863; }
+    .piece { cursor: default; }
+    .controls { margin: 15px 0; }
+    input, textarea { background: #16213e; color: #eee; border: 1px solid #333; padding: 8px; width: 100%; margin: 5px 0; font-family: monospace; }
+    button { background: #e94560; color: #fff; border: none; padding: 10px 20px; cursor: pointer; font-family: monospace; border-radius: 4px; }
+    button:hover { background: #c73e54; }
+    .section { background: #16213e; padding: 15px; border-radius: 8px; margin: 15px 0; }
+    .note { background: #0f3460; padding: 10px; border-radius: 4px; color: #ffd460; font-size: 12px; margin: 15px 0; }
+  </style>
+</head>
+<body>
+  <h1>♜ Chess.com TCN Decoder</h1>
+  <p style="color:#aaa">Proof-of-Concept: chess.com oyun hamlelerinin TCN formatından çözülmesi</p>
+
+  <div class="section">
+    <label style="color:#aaa;font-size:12px">TCN (moveText) girin:</label>
+    <textarea id="tcnInput" rows="2">mCYIlBIBfH7GefGHkABsfe0KbsHPgvWOvKPGdN5QnD9RjzGKDKRKhfKsem80f108cMsa1289N1</textarea>
+    <label style="color:#aaa;font-size:12px">Başlangıç FEN (opsiyonel):</label>
+    <input id="fenInput" value="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1">
+    <button onclick="decode()">Çözümle</button>
+  </div>
+
+  <div id="result"></div>
+
+  <div class="note">
+    <strong>⚠️ Responsible Disclosure</strong><br>
+    Bu araç, chess.com'un TCN (Traveling Chess Notation) formatının
+    tersine mühendislik ile çözülebileceğini göstermektedir.
+    Kötüye kullanım amaçlı değildir.
+  </div>
+
+  <script>
+    const D = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?{~}(^)[_]@#$,./&-*++=';
+    const F = 'qnrbkp';
+    const PIECES = { 'k': '♚', 'q': '♛', 'r': '♜', 'b': '♝', 'n': '♞', 'p': '♟', 'K': '♔', 'Q': '♕', 'R': '♖', 'B': '♗', 'N': '♘', 'P': '♙' };
+
+    function decodeTCN(e) {
+      var n = e.length, r = [], i, a, o;
+      for (var t = 0; t < n; t += 2) {
+        o = {};
+        i = D.indexOf(e[t]);
+        a = D.indexOf(e[t + 1]);
+        if (a > 63) {
+          o.promotion = F[Math.floor((a - 64) / 3)];
+          a = i + (i < 16 ? -8 : 8) + (a - 1) % 3 - 1;
+        }
+        if (i > 75) {
+          o.drop = F[i - 79];
+        } else {
+          o.from = D[i % 8] + (Math.floor(i / 8) + 1);
+        }
+        o.to = D[a % 8] + (Math.floor(a / 8) + 1);
+        r.push(o);
+      }
+      return r;
+    }
+
+    function moveToSAN(move, fen, isWhite) {
+      // Basit SAN dönüşümü (geliştirilebilir)
+      const files = 'abcdefgh';
+      const pieceMap = { 'k': 'K', 'q': 'Q', 'r': 'R', 'b': 'B', 'n': 'N', 'p': '' };
+      // Bu basit bir dönüşüm - gerçek SAN için chess.js gerekli
+      const num = Math.floor(isWhite ? 0 : 1);
+      const prefix = pieceMap[move.piece] || '';
+      const capture = 'x';
+      return (prefix + move.from + capture + move.to + (move.promotion ? '=' + move.promotion.toUpperCase() : '')).toUpperCase();
+    }
+
+    function parseFEN(fen) {
+      const board = [];
+      const rows = fen.split(' ')[0].split('/');
+      for (let r = 0; r < 8; r++) {
+        let col = 0;
+        for (const ch of rows[r]) {
+          if (ch >= '1' && ch <= '8') {
+            for (let i = 0; i < parseInt(ch); i++) {
+              board.push(null);
+              col++;
+            }
+          } else {
+            board.push(ch);
+            col++;
+          }
+        }
+      }
+      return board;
+    }
+
+    function renderBoard(fen, from, to) {
+      const board = parseFEN(fen);
+      let html = '<div class="board">';
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const idx = r * 8 + c;
+          const sq = 'abcdefgh'[c] + (8 - r);
+          const isLight = (r + c) % 2 === 0;
+          const piece = board[idx];
+          const isHighlight = sq === from || sq === to;
+          html += '<div class="cell ' + (isLight ? 'cell-light' : 'cell-dark') + '" style="' + (isHighlight ? 'background:#7fc97f' : '') + '">';
+          if (piece) html += '<span class="piece">' + (PIECES[piece] || piece) + '</span>';
+          html += '</div>';
+        }
+      }
+      html += '</div>';
+      return html;
+    }
+
+    function decode() {
+      const tcn = document.getElementById('tcnInput').value.trim();
+      const initialFen = document.getElementById('fenInput').value.trim();
+      const moves = decodeTCN(tcn);
+      const result = document.getElementById('result');
+
+      let html = '<div class="section"><h3>Çözülen Hamleler (' + moves.length + ' ply)</h3><div class="moves">';
+
+      // Basit FEN takibi yap
+      let fen = initialFen;
+
+      for (let i = 0; i < moves.length; i++) {
+        const m = moves[i];
+        const isWhite = i % 2 === 0;
+        const num = Math.floor(i / 2) + 1;
+        const prefix = isWhite ? num + '.' : num + '...';
+
+        if (isWhite) {
+          html += '<div class="move"><span class="move-idx">' + prefix + '</span> <span class="move-white">' + m.from + '-' + m.to + '</span></div>';
+        } else {
+          html += '<div class="move"><span class="move-idx">' + prefix + '</span> <span class="move-black">' + m.from + '-' + m.to + '</span></div>';
+        }
+      }
+
+      html += '</div></div>';
+
+      // Son pozisyon FEN'i
+      html += '<div class="section"><h3>İlk Hamle (Board)</h3>';
+      html += renderBoard(initialFen, moves[0].from, moves[0].to);
+      html += '<div class="fen">Başlangıç FEN: ' + initialFen + '</div></div>';
+
+      result.innerHTML = html;
+    }
+
+    // Auto-decode on load
+    decode();
+  </script>
+</body>
+</html>
