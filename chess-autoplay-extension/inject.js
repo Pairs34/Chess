@@ -311,7 +311,7 @@
   let noFENCount = 0;
   let sentOrientationForce = false;
 
-  function poll() {
+  function poll(forceStateSend) {
     const fen = findFEN();
     const orientation = getBoardOrientation();
 
@@ -331,6 +331,11 @@
       return;
     }
 
+    if (forceStateSend) {
+      sendFEN(fen, true);
+      return;
+    }
+
     if (orientation && orientation !== lastOrientation && !sentOrientationForce) {
       lastOrientation = orientation;
       sentOrientationForce = true;
@@ -341,6 +346,10 @@
 
   setInterval(poll, 350);
   [50, 150, 300, 600, 1000, 1500, 2500, 4000, 6000, 10000].forEach((ms) => setTimeout(poll, ms));
+
+  window.addEventListener('__chessAutoRequestState', function () {
+    poll(true);
+  });
 
   function tryMoveOnObject(obj, from, to, promo, seen, depth) {
     if (!obj || depth > 7) return false;

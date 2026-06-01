@@ -91,6 +91,10 @@
     scheduledAutoplayUci = null;
   }
 
+  function requestFreshState() {
+    window.dispatchEvent(new CustomEvent('__chessAutoRequestState'));
+  }
+
   function getLoggedUser() {
     if (window.chesscom && window.chesscom.user && window.chesscom.user.username) {
       return window.chesscom.user.username.toLowerCase();
@@ -543,6 +547,29 @@
     return null;
   }
 
+  function getPieceCode(el) {
+    if (!el || !el.classList) return null;
+    for (const cls of el.classList) {
+      if (cls.length === 2 && (cls.startsWith('w') || cls.startsWith('b'))) return cls;
+    }
+    const dp = el.getAttribute && el.getAttribute('data-piece');
+    if (dp && dp.length === 2) return dp;
+    return null;
+  }
+
+  function appearsAcceptedOnBoard(from, to, fenBefore) {
+    const mover = (fenBefore && fenBefore.split(' ')[1]) || 'w';
+    const fromNow = getPieceElement(from);
+    const toNow = getPieceElement(to);
+    const fromCode = getPieceCode(fromNow);
+    const toCode = getPieceCode(toNow);
+
+    if (!fromNow) return true;
+    if (fromCode && fromCode.charAt(0) !== mover) return true;
+    if (toCode && toCode.charAt(0) === mover) return true;
+    return false;
+  }
+
   function getSquareElement(sq) {
     return getPieceElement(sq);
   }
@@ -756,14 +783,14 @@
     }
   }
 
-  function verifyMoveAccepted(fenBefore, normalized, method) {
+  function verifyMoveAccepted(fenBefore, normalized, method, retryCtx) {
     const start = Date.now();
     const maxWaitMs = 2600;
 
     function check() {
       releaseDragState();
       const fenNow = lastSentFEN || '';
-      const accepted = fenNow && fenNow !== fenBefore;
+      const accepted = (fenNow && fenNow !== fenBefore) || appearsAcceptedOnBoard(normalized.substring(0, 2), normalized.substring(2, 4), fenBefore);
       if (accepted) {
         addLog('Hamle onaylandı (' + method + '): ' + normalized);
         lastCompletedFEN = null;
@@ -772,6 +799,28 @@
 
       if (Date.now() - start < maxWaitMs) {
         setTimeout(check, 180);
+        return;
+      }
+
+      if (retryCtx && !retryCtx.used) {
+        retryCtx.used = true;
+        requestFreshState();
+        setTimeout(function () {
+          if (!isUsersTurn(lastSentFEN)) {
+            addLog('Yedek deneme iptal: sıra sende değil');
+            addLog('Hamle reddedildi veya bekliyor (' + method + '): ' + normalized);
+            txt('auto-status', 'Hamle onaylanmadı — elle dene');
+            return;
+          }
+          addLog('Yedek hamle deneniyor (' + retryCtx.method + '): ' + normalized);
+          if (retryCtx.fn()) {
+            if (retryCtx.promo) handlePromotion(retryCtx.promo);
+            verifyMoveAccepted(fenBefore, normalized, retryCtx.method);
+          } else {
+            addLog('Hamle reddedildi veya bekliyor (' + method + '): ' + normalized);
+            txt('auto-status', 'Hamle onaylanmadı — elle dene');
+          }
+        }, 180);
         return;
       }
 
@@ -809,16 +858,30 @@
       return false;
     }
 
-    if (playMoveByDrag(from, to)) {
-      if (isPromo) handlePromotion(promo);
-      verifyMoveAccepted(fenBefore, normalized, 'sürükle');
-      return true;
-    }
-
     if (playMoveByClickDrop(from, to)) {
       if (isPromo) handlePromotion(promo);
       releaseDragState();
-      verifyMoveAccepted(fenBefore, normalized, 'tıkla');
+      verifyMoveAccepted(fenBefore, normalized, 'tıkla', {
+        used: false,
+        method: 'API',
+        promo: promo,
+        fn: function () {
+          return playMoveViaPageApi(from, to, promo);
+        }
+      });
+      return true;
+    }
+
+    if (playMoveByDrag(from, to)) {
+      if (isPromo) handlePromotion(promo);
+      verifyMoveAccepted(fenBefore, normalized, 'sürükle', {
+        used: false,
+        method: 'API',
+        promo: promo,
+        fn: function () {
+          return playMoveViaPageApi(from, to, promo);
+        }
+      });
       return true;
     }
 
@@ -854,19 +917,22 @@
     autoplayTimer = setTimeout(() => {
       const moveUci = scheduledAutoplayUci;
       cancelAutoplay();
-      if (!isUsersTurn(lastSentFEN)) {
-        addLog('Sıra değişti, otomatik iptal');
-        return;
-      }
-      if (playMoveUci(moveUci)) {
-        clearOverlay();
-        txt('auto-status', 'Hamle gönderiliyor...');
-        lastBestMoveUCI = null;
-        scheduledAutoplayUci = null;
-      } else {
-        txt('auto-status', 'Hamle oynanamadı');
-        releaseDragState();
-      }
+      requestFreshState();
+      setTimeout(() => {
+        if (!isUsersTurn(lastSentFEN)) {
+          addLog('Sıra değişti, otomatik iptal');
+          return;
+        }
+        if (playMoveUci(moveUci)) {
+          clearOverlay();
+          txt('auto-status', 'Hamle gönderiliyor...');
+          lastBestMoveUCI = null;
+          scheduledAutoplayUci = null;
+        } else {
+          txt('auto-status', 'Hamle oynanamadı');
+          releaseDragState();
+        }
+      }, 180);
     }, delayMs);
   }
 
