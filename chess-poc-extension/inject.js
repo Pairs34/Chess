@@ -11,7 +11,7 @@
   function sendFEN(fen) {
     if (!fen || !fen.includes('/')) return;
     window.dispatchEvent(new CustomEvent('__chessPoCState', {
-      detail: { fen: fen.includes(' ') ? fen : fen + ' w KQkq - 0 1' }
+      detail: { fen: fen }
     }));
   }
 
@@ -106,7 +106,32 @@
       if (e > 0) fen += e;
       if (r > 1) fen += '/';
     }
-    return fen + ' w KQkq - 0 1';
+
+    let activeColor = 'w';
+    try {
+      const turnEl = document.querySelector('.round-active, .turn-active, [class*="turn-active"], .is-turn, [class*="is-turn"]');
+      if (turnEl) {
+        if (turnEl.classList.contains('black') || turnEl.classList.contains('b') || turnEl.id.includes('black') || turnEl.className.includes('black')) {
+          activeColor = 'b';
+        }
+      } else {
+        const moves = document.querySelectorAll('wc-chess-board .move, .move-list-item, .move-node, [data-ply]');
+        if (moves.length > 0) {
+          const lastMove = moves[moves.length - 1];
+          const plyAttr = lastMove.getAttribute('data-ply');
+          if (plyAttr) {
+            const ply = parseInt(plyAttr);
+            if (ply % 2 === 1) {
+              activeColor = 'b';
+            }
+          } else if (lastMove.classList.contains('white') || lastMove.querySelector('.white')) {
+            activeColor = 'b';
+          }
+        }
+      }
+    } catch (e) {}
+
+    return fen + ' ' + activeColor + ' KQkq - 0 1';
   }
 
   // --- METHOD 2: chess.com game object ---
