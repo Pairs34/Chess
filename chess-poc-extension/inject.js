@@ -18,16 +18,18 @@
   // --- METHOD 1: chess-board Web Component internal state ---
   function fromWebComponent() {
     try {
-      const cb = document.querySelector('chess-board');
+      const cb = document.querySelector('chess-board, wc-chess-board');
       if (!cb) return null;
 
-      // Direkt property'ler
       if (cb.fen && typeof cb.fen === 'string' && cb.fen.includes('/')) return cb.fen;
 
-      // Vue component instance
-      const c = cb.component || cb.__vue_component__;
+      const c = cb.component || cb.__vue_component__ || cb.game;
       if (c) {
         if (typeof c.fen === 'string' && c.fen.includes('/')) return c.fen;
+        if (typeof c.getFEN === 'function') {
+          const f = c.getFEN();
+          if (f && f.includes('/')) return f;
+        }
         if (c.position) return c.position;
         if (c.model && c.model.fen) return c.model.fen;
         if (c.boardState && c.boardState.fen) return c.boardState.fen;
@@ -36,25 +38,53 @@
         if (c.setup && c.setup.fen) return c.setup.fen;
       }
 
-      // Shadow DOM'daki piece'lerden FEN oluştur
-      if (cb.shadowRoot) {
-        const pieces = cb.shadowRoot.querySelectorAll('[data-square]');
-        if (pieces.length > 0) {
-          const board = {};
-          for (const p of pieces) {
-            const sq = p.getAttribute('data-square');
-            if (!sq) continue;
+      const root = cb.shadowRoot || cb;
+      const pieces = root.querySelectorAll('.piece, [data-square], [class*="piece-"]');
+      if (pieces.length > 0) {
+        const board = {};
+        for (const p of pieces) {
+          let sq = p.getAttribute('data-square');
+          if (!sq) {
+            for (const cls of p.classList) {
+              const m = cls.match(/^square-(\d{2})$/);
+              if (m) {
+                sq = m[1];
+                break;
+              }
+            }
+          }
+          if (!sq) continue;
+
+          let algSq = sq;
+          if (/^\d{2}$/.test(sq)) {
+            const file = parseInt(sq[0]);
+            const rank = parseInt(sq[1]);
+            if (file >= 1 && file <= 8 && rank >= 1 && rank <= 8) {
+              algSq = 'abcdefgh'[file - 1] + rank;
+            }
+          }
+
+          let piece = null;
+          for (const cls of p.classList) {
+            if (cls.length === 2 && (cls.startsWith('w') || cls.startsWith('b'))) {
+              piece = cls;
+              break;
+            }
+          }
+          if (!piece) {
             const img = p.querySelector('img');
-            let piece = null;
             if (img) {
               const m = img.src.match(/\/([wb][kqrnbp])\.(png|webp|svg)/i);
               if (m) piece = m[1];
             }
-            if (!piece) piece = p.getAttribute('data-piece');
-            if (piece) board[sq] = piece;
           }
-          if (Object.keys(board).length > 0) return boardToFEN(board);
+          if (!piece) piece = p.getAttribute('data-piece');
+
+          if (piece && algSq) {
+            board[algSq] = piece;
+          }
         }
+        if (Object.keys(board).length > 0) return boardToFEN(board);
       }
     } catch (e) { dbg('M1:' + e.message); }
     return null;

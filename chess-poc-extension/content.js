@@ -95,9 +95,10 @@
 
   // Board overlay
   function boardRect() {
-    const el = document.querySelector('chess-board') ||
+    const el = document.querySelector('chess-board, wc-chess-board') ||
                document.querySelector('.board') ||
-               document.querySelector('#board-layout-main');
+               document.querySelector('#board-layout-main') ||
+               document.querySelector('[class*="board-layout-main"]');
     if (!el) return null;
     const r = el.getBoundingClientRect();
     return (r.width > 100 && r.height > 100) ? { el, rect: r } : null;
@@ -116,6 +117,16 @@
   }
 
   const PIECE_SYMS = { 'wk':'♔','wq':'♕','wr':'♖','wb':'♗','wn':'♘','wp':'♙','bk':'♚','bq':'♛','br':'♜','bb':'♝','bn':'♞','bp':'♟' };
+
+  function algToNumeric(alg) {
+    if (!alg || alg.length !== 2) return null;
+    const file = alg.charCodeAt(0) - 97 + 1;
+    const rank = parseInt(alg[1]);
+    if (file >= 1 && file <= 8 && rank >= 1 && rank <= 8) {
+      return `${file}${rank}`;
+    }
+    return null;
+  }
 
   function showSuggestion(uci) {
     clearOverlay();
@@ -143,18 +154,30 @@
     svg.appendChild(line);
     document.body.appendChild(svg);
 
-    // piece sembolü bul
     let sym = '?';
     try {
-      const cb = document.querySelector('chess-board');
-      if (cb && cb.shadowRoot) {
-        const e2 = cb.shadowRoot.querySelector(`[data-square="${from}"]`);
+      const cb = document.querySelector('chess-board, wc-chess-board');
+      if (cb) {
+        const root = cb.shadowRoot || cb;
+        const numSq = algToNumeric(from);
+        const e2 = root.querySelector(`[data-square="${from}"], [data-square="${numSq}"], .square-${numSq}`);
         if (e2) {
-          const img = e2.querySelector('img');
-          if (img) {
-            const m = img.src.match(/\/([wb][kqrnbp])\./i);
-            if (m) sym = PIECE_SYMS[m[1]] || '?';
+          let piece = null;
+          for (const cls of e2.classList) {
+            if (cls.length === 2 && (cls.startsWith('w') || cls.startsWith('b'))) {
+              piece = cls;
+              break;
+            }
           }
+          if (!piece) {
+            const img = e2.querySelector('img');
+            if (img) {
+              const m = img.src.match(/\/([wb][kqrnbp])\./i);
+              if (m) piece = m[1];
+            }
+          }
+          if (!piece) piece = e2.getAttribute('data-piece');
+          if (piece) sym = PIECE_SYMS[piece] || '?';
         }
       }
     } catch (e) {}
