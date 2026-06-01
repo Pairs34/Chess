@@ -21,6 +21,7 @@
   let autoplayDeadline = 0;
   let scheduledAutoplayUci = null;
   let observer = null;
+  let lastGameLive = false;
 
   function addLog(msg) {
     const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -357,6 +358,14 @@
     }
 
     updateUserColorDisplay();
+
+    if (!lastGameLive) {
+      cancelAutoplay();
+      clearOverlay();
+      txt('auto-status', 'Oyun başlangıcı bekleniyor...');
+      txt('auto-move', 'Oyun henüz başlamadı');
+      return;
+    }
 
     if (shouldSkipAnalysis(fen)) {
       return;
@@ -775,6 +784,10 @@
 
   function playMoveUci(uci) {
     if (!uci || uci.length < 4) return false;
+    if (!lastGameLive) {
+      addLog('Oyun başlamadan hamle gönderilmez');
+      return false;
+    }
     clearOverlay();
     releaseDragState();
 
@@ -822,6 +835,7 @@
 
   function scheduleAutoplay(uci) {
     if (!getAutoplayEnabled()) return;
+    if (!lastGameLive) return;
     if (!isUsersTurn(lastSentFEN)) return;
     const normalized = applyPromotionPreference(uci, lastSentFEN);
     if (autoplayTimer && scheduledAutoplayUci === normalized) return;
@@ -1009,6 +1023,23 @@
     const fen = e.detail && e.detail.fen;
     const orientation = e.detail && e.detail.orientation;
     const force = e.detail && e.detail.force;
+    const gameLive = !!(e.detail && e.detail.gameLive);
+
+    if (gameLive !== lastGameLive) {
+      lastGameLive = gameLive;
+      if (lastGameLive) {
+        addLog('Oyun başladı, analiz aktif');
+        txt('auto-status', 'Oyun başladı');
+        lastCompletedFEN = null;
+      } else {
+        cancelAutoplay();
+        clearOverlay();
+        txt('auto-status', 'Oyun başlangıcı bekleniyor...');
+        txt('auto-move', 'Oyun henüz başlamadı');
+        addLog('Oyun başlangıcı bekleniyor');
+      }
+    }
+
     if (orientation === 'b' || orientation === 'w') {
       if (cachedBoardOrientation !== orientation) {
         cachedBoardOrientation = orientation;
@@ -1017,6 +1048,7 @@
       }
     }
     if (!fen || !fen.includes('/')) return;
+    if (!lastGameLive) return;
     const active = fen.split(' ')[1] || 'w';
     const userColor = getUserColor();
     if (force && fen === lastCompletedFEN && active === lastActiveColor && userColor === lastEvaluatedColor) {

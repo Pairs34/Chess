@@ -63,6 +63,41 @@
     return null;
   }
 
+  function hasMoveListActivity() {
+    try {
+      const moveNodes = document.querySelectorAll(
+        '.move-list .node-highlight-content, .move-list-item, .move-node, [data-ply], .vertical-move-list .node, .move-text-component'
+      );
+      if (moveNodes.length > 0) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function hasLiveGameControls() {
+    try {
+      const selectors = [
+        '[data-cy="resign-button"]',
+        '.resign-button',
+        '[class*="resign-button"]',
+        'button[aria-label*="Resign"]',
+        'button[title*="Resign"]',
+        '[data-cy="draw-button"]',
+        '.draw-button'
+      ];
+      for (let i = 0; i < selectors.length; i++) {
+        if (document.querySelector(selectors[i])) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function isGameLive() {
+    if (getActiveColorFromClocks()) return true;
+    if (hasMoveListActivity()) return true;
+    if (hasLiveGameControls()) return true;
+    return false;
+  }
+
   function resolveActiveColor(fenFromBoard) {
     return getActiveColorFromClocks() ||
            getActiveColorFromMoveList() ||
@@ -73,8 +108,9 @@
   function sendFEN(fen, force) {
     if (!fen || !fen.includes('/')) return;
     const orientation = getBoardOrientation();
+    const gameLive = isGameLive();
     window.dispatchEvent(new CustomEvent('__chessAutoState', {
-      detail: { fen, orientation, force: !!force }
+      detail: { fen, orientation, force: !!force, gameLive: gameLive }
     }));
   }
 
