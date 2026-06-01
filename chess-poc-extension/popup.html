@@ -1,81 +1,68 @@
 <!DOCTYPE html>
-<html>
+<html lang="tr">
 <head>
+  <meta charset="utf-8">
   <style>
+    * { box-sizing: border-box; }
     body {
-      width: 300px;
-      padding: 12px;
-      background: #1a1a2e;
-      color: #eee;
-      font-family: 'Segoe UI', sans-serif;
-      font-size: 13px;
+      width: 320px; margin: 0; padding: 0;
+      background: linear-gradient(165deg, #1e293b, #0f172a);
+      color: #f1f5f9;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: 14px;
     }
-    h1 {
-      font-size: 16px;
-      color: #e94560;
-      margin: 0 0 8px 0;
+    .popup-header {
+      display: flex; align-items: center; gap: 12px;
+      padding: 16px; border-bottom: 1px solid rgba(148,163,184,0.15);
+      background: linear-gradient(90deg, rgba(99,102,241,0.2), transparent);
     }
-    .section {
-      margin: 8px 0;
-      padding: 8px;
-      background: #16213e;
-      border-radius: 6px;
+    .popup-icon { width: 40px; height: 40px; border-radius: 10px; }
+    .popup-title { font-size: 17px; font-weight: 700; margin: 0; }
+    .popup-sub { font-size: 12px; color: #818cf8; margin-top: 2px; }
+    .popup-body { padding: 14px 16px 16px; }
+    .card {
+      background: rgba(15,23,42,0.9); border: 1px solid rgba(148,163,184,0.15);
+      border-radius: 10px; padding: 12px 14px; margin-bottom: 10px;
     }
-    .label { color: #aaa; font-size: 11px; }
-    .value { color: #4ecca3; font-weight: bold; margin-top: 2px; }
-    .note {
-      font-size: 11px;
-      color: #ffd460;
-      margin-top: 10px;
-      padding: 8px;
-      background: #0f3460;
-      border-radius: 4px;
-    }
+    .label { font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: #94a3b8; margin-bottom: 6px; }
+    .value { font-size: 15px; font-weight: 600; color: #c7d2fe; word-break: break-all; }
+    .value-move { font-size: 20px; color: #818cf8; }
     .status {
-      display: inline-block;
-      padding: 3px 8px;
-      border-radius: 4px;
-      font-size: 11px;
-      font-weight: bold;
+      display: inline-block; padding: 5px 12px; border-radius: 999px;
+      font-size: 13px; font-weight: 600;
     }
-    .status-active { background: #4ecca3; color: #1a1a2e; }
-    .status-waiting { background: #ffd460; color: #1a1a2e; }
-    .status-off { background: #555; color: #ccc; }
+    .status-active { background: #34d399; color: #064e3b; }
+    .status-waiting { background: #fbbf24; color: #78350f; }
+    .note {
+      font-size: 12px; color: #94a3b8; line-height: 1.5;
+      padding: 10px 12px; background: rgba(30,41,59,0.6); border-radius: 8px;
+    }
   </style>
 </head>
 <body>
-  <h1>♜ Chess PoC</h1>
-  <p style="margin:0 0 10px 0;color:#aaa;font-size:12px">
-    Security Research - Responsible Disclosure
-  </p>
-
-  <div class="section">
-    <div class="label">Durum</div>
-    <div id="status-display" class="status status-waiting">Bekleniyor</div>
+  <div class="popup-header">
+    <img class="popup-icon" src="icons/icon48.png" alt="">
+    <div>
+      <h1 class="popup-title">Chess PoC</h1>
+      <div class="popup-sub">Araştırma sürümü</div>
+    </div>
   </div>
-
-  <div class="section">
-    <div class="label">Stockfish Motoru</div>
-    <div id="engine-status" class="value">Yükleniyor...</div>
+  <div class="popup-body">
+    <div class="card">
+      <div class="label">Durum</div>
+      <div id="status-display" class="status status-waiting">Bekleniyor</div>
+    </div>
+    <div class="card">
+      <div class="label">Motor</div>
+      <div id="engine-status" class="value">Yükleniyor…</div>
+    </div>
+    <div class="card">
+      <div class="label">Son önerilen hamle</div>
+      <div id="last-move" class="value value-move">—</div>
+    </div>
+    <p class="note">Ana panel chess.com oyun sayfasında görünür. Ayarlar oradan yapılır.</p>
   </div>
-
-  <div class="section">
-    <div class="label">Son Önerilen Hamle</div>
-    <div id="last-move" class="value">-</div>
-  </div>
-
-  <div class="section">
-    <div class="label">Mevcut FEN</div>
-    <div id="current-fen" style="font-size:9px;color:#888;word-break:break-all;margin-top:4px">-</div>
-  </div>
-
-  <div class="note">
-    <strong>⚠️ Sorumlu İfşa (Responsible Disclosure)</strong><br>
-    Bu PoC, chess.com'un canlı oyunlarda hamlelerin
-    istemci tarafında analiz edilebileceğini göstermektedir.
-    Kötüye kullanım amaçlı değildir.
-  </div>
-
   <script src="popup.js"></script>
 </body>
 </html>

@@ -18,14 +18,9 @@
   let lastEvaluatedColor = null;
 
   function addLog(msg) {
-    const time = new Date().toLocaleTimeString();
-    const formatted = `[${time}] ${msg}`;
-    logs.push(formatted);
-    const logEl = document.getElementById('poc-logs');
-    if (logEl) {
-      logEl.textContent = logs.join('\n');
-      logEl.scrollTop = logEl.scrollHeight;
-    }
+    const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    logs.push({ time: time, msg: msg });
+    if (window.ChessPanelUI) ChessPanelUI.renderLogs('poc', logs);
   }
 
   let observer = null;
@@ -128,97 +123,24 @@
     return 'w';
   }
 
+  function txt(id, s) {
+    const e = document.getElementById(id);
+    if (!e) return;
+    if (id === 'poc-move' && window.ChessPanelUI) {
+      e.textContent = ChessPanelUI.formatMoveDisplay(s);
+    } else {
+      e.textContent = s;
+    }
+  }
+
   function createPanel() {
     if (document.getElementById('chess-poc-panel')) return;
-    const style = document.createElement('style');
-    style.id = 'chess-poc-styles';
-    style.textContent = `
-      #chess-poc-panel {
-        position: fixed; bottom: 10px; right: 10px; width: 320px;
-        background: #1a1a2e; color: #eee;
-        font-family: 'Courier New', monospace; font-size: 12px;
-        z-index: 999999; border: 1px solid #e94560;
-        border-radius: 8px; padding: 10px;
-        box-shadow: 0 4px 20px rgba(0,0,0,0.8); opacity: 0.95;
-      }
-      #poc-header { font-weight: bold; color: #e94560; margin-bottom: 6px; font-size: 13px; cursor: move; }
-      #poc-status { color: #ffd460; margin-bottom: 4px; }
-      #poc-move { font-size: 16px; font-weight: bold; color: #4ecca3; margin: 6px 0; }
-      #poc-fen { color: #888; font-size: 9px; word-break: break-all; margin-top: 4px; }
-      #poc-debug { color: #666; font-size: 9px; word-break: break-all; margin-top: 2px; }
-      #poc-pv { color: #888; font-size: 10px; margin-top: 2px; }
-      .chess-poc-highlight-from {
-        position: fixed; pointer-events: none; z-index: 99;
-        border-radius: 50%; background: rgba(78, 204, 163, 0.4);
-        box-shadow: 0 0 20px rgba(78, 204, 163, 0.5), inset 0 0 15px rgba(78, 204, 163, 0.3);
-        animation: poc-pulse-from 1.2s ease-in-out infinite;
-      }
-      .chess-poc-highlight-to {
-        position: fixed; pointer-events: none; z-index: 99;
-        border-radius: 50%; background: rgba(233, 69, 96, 0.45);
-        box-shadow: 0 0 25px rgba(233, 69, 96, 0.6), inset 0 0 15px rgba(233, 69, 96, 0.3);
-        animation: poc-pulse-to 1.2s ease-in-out infinite;
-      }
-      .chess-poc-label {
-        position: fixed; pointer-events: none; z-index: 101;
-        background: rgba(26, 26, 46, 0.9); border: 1px solid #4ecca3;
-        border-radius: 6px; padding: 3px 8px; color: #4ecca3;
-        font-size: 13px; font-weight: bold; font-family: 'Courier New', monospace;
-        white-space: nowrap; box-shadow: 0 2px 10px rgba(0,0,0,0.5);
-      }
-      .chess-poc-label .label-arrow { color: #e94560; margin: 0 4px; }
-      @keyframes poc-pulse-from { 0%,100% { transform: scale(1); opacity: 0.7; } 50% { transform: scale(1.15); opacity: 1; } }
-      @keyframes poc-pulse-to { 0%,100% { transform: scale(1); opacity: 0.7; } 50% { transform: scale(1.2); opacity: 1; } }
-      .poc-switch {
-        position: relative; display: inline-block; width: 34px; height: 20px;
-      }
-      .poc-switch input {
-        opacity: 0; width: 0; height: 0;
-      }
-      .poc-slider {
-        position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
-        background-color: #555; transition: .3s; border-radius: 20px;
-      }
-      .poc-slider:before {
-        position: absolute; content: ""; height: 14px; width: 14px;
-        left: 3px; bottom: 3px; background-color: white; transition: .3s;
-        border-radius: 50%;
-      }
-      .poc-switch input:checked + .poc-slider {
-        background-color: #e94560;
-      }
-      .poc-switch input:checked + .poc-slider:before {
-        transform: translateX(14px);
-      }
-    `;
-    document.head.appendChild(style);
+    ChessPanelUI.injectStyles('poc');
 
     const panel = document.createElement('div');
     panel.id = 'chess-poc-panel';
-    panel.innerHTML = `
-      <div id="poc-header">♜ Chess PoC</div>
-      <div id="poc-status">Bekleniyor...</div>
-      <div id="poc-move"></div>
-      <div id="poc-debug"></div>
-      <div id="poc-fen"></div>
-      <div id="poc-pv"></div>
-      
-      <div style="margin-top: 8px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid #333; padding-top: 6px;">
-        <span style="color: #ccc; font-size: 11px;">Rakip Önerileri</span>
-        <label class="poc-switch">
-          <input type="checkbox" id="poc-toggle-opponent" checked>
-          <span class="poc-slider"></span>
-        </label>
-      </div>
-
-      <div style="margin-top: 8px; border-top: 1px solid #e94560; padding-top: 8px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-          <span style="font-weight: bold; color: #e94560; font-size: 11px;">Sistem Günlüğü (Logs)</span>
-          <button id="poc-copy-logs" style="background: #e94560; color: #fff; border: none; padding: 2px 6px; border-radius: 4px; cursor: pointer; font-size: 10px; font-family: monospace;">Kopyala</button>
-        </div>
-        <div id="poc-logs" style="height: 120px; overflow-y: auto; background: #0f0f1b; padding: 6px; border-radius: 4px; color: #4ecca3; font-size: 9px; white-space: pre-wrap; word-break: break-all; font-family: monospace;"></div>
-      </div>
-    `;
+    panel.className = 'chess-ui-panel';
+    panel.innerHTML = ChessPanelUI.buildPanelHtml('poc', { showUserColor: false });
     document.body.appendChild(panel);
 
     const savedLeft = localStorage.getItem('poc-panel-left');
@@ -240,7 +162,7 @@
     let offsetX = 0;
     let offsetY = 0;
     const header = document.getElementById('poc-header');
-    
+
     header.addEventListener('mousedown', (e) => {
       isDragging = true;
       offsetX = e.clientX - panel.offsetLeft;
@@ -278,7 +200,7 @@
     const copyBtn = document.getElementById('poc-copy-logs');
     if (copyBtn) {
       copyBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(logs.join('\n')).then(() => {
+        navigator.clipboard.writeText(ChessPanelUI.logsToText(logs)).then(() => {
           const oldText = copyBtn.textContent;
           copyBtn.textContent = 'Kopyalandı!';
           setTimeout(() => { copyBtn.textContent = oldText; }, 1500);
@@ -286,8 +208,6 @@
       });
     }
   }
-
-  function txt(id, s) { const e = document.getElementById(id); if (e) e.textContent = s; }
 
   async function analyzeFen(fen) {
     if (!fen) return;
