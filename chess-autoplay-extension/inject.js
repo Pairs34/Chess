@@ -1,11 +1,36 @@
 (function () {
   'use strict';
 
-  if (window.__chessAutoInjected) return;
-  window.__chessAutoInjected = true;
+  const NS_STORE = '_cfx0';
+  const INJECT_STORE = '_cfx1';
+
+  function readStore(key) {
+    try { return sessionStorage.getItem(key); } catch (e) { return null; }
+  }
+
+  function evt(tag) {
+    const ns = readStore(NS_STORE) || 'x';
+    return 'cfx.' + ns + '.' + tag;
+  }
+
+  const EVT = {
+    state: evt('st'),
+    debug: evt('db'),
+    reqState: evt('rs'),
+    playMove: evt('pm'),
+    playMoveResult: evt('pr')
+  };
+
+  const injKey = INJECT_STORE + '.page';
+  if (window[injKey]) return;
+  try {
+    Object.defineProperty(window, injKey, { value: 1, enumerable: false, configurable: true, writable: false });
+  } catch (e) {
+    window[injKey] = 1;
+  }
 
   function dbg(m) {
-    window.dispatchEvent(new CustomEvent('__chessAutoDebug', { detail: { msg: m } }));
+    document.dispatchEvent(new CustomEvent(EVT.debug, { detail: { msg: m }, bubbles: true }));
   }
 
   function getBoardOrientation() {
@@ -29,13 +54,13 @@
 
   function getActiveColorFromClocks() {
     try {
-      const running = document.querySelectorAll('.clock-running, .running, [class*="clock-running"]');
+      const running = document.querySelectorAll('.clock-running, [class*="clock-running"]');
       for (const el of running) {
         const cls = el.className || '';
         const parentCls = el.parentElement ? el.parentElement.className : '';
         const combined = cls + ' ' + parentCls;
-        if (/clock-black|player-black|\bblack\b/i.test(combined) && !/clock-white/i.test(combined)) return 'b';
-        if (/clock-white|player-white|\bwhite\b/i.test(combined) && !/clock-black/i.test(combined)) return 'w';
+        if (/clock-black|player-clock-black|player-black-clock/i.test(combined)) return 'b';
+        if (/clock-white|player-clock-white|player-white-clock/i.test(combined)) return 'w';
       }
       const whiteActive = document.querySelector('.clock-white.clock-running, .clock-white.running, .player-clock-white.running');
       if (whiteActive) return 'w';
@@ -82,7 +107,10 @@
         'button[aria-label*="Resign"]',
         'button[title*="Resign"]',
         '[data-cy="draw-button"]',
-        '.draw-button'
+        '.draw-button',
+        '[data-cy="move-list"]',
+        '.move-list',
+        '.vertical-move-list'
       ];
       for (let i = 0; i < selectors.length; i++) {
         if (document.querySelector(selectors[i])) return true;
@@ -91,26 +119,65 @@
     return false;
   }
 
+  function hasVisibleBoard() {
+    const cb = document.querySelector('chess-board, wc-chess-board');
+    if (!cb) return false;
+    const r = cb.getBoundingClientRect();
+    return r.width > 100 && r.height > 100;
+  }
+
+  function isGamePageUrl() {
+    const p = (location.pathname || '').toLowerCase();
+    if (/^\/game\/\d+/.test(p)) return true;
+    if (/^\/live(\/|$)/.test(p)) return true;
+    if (p.indexOf('/play/online') === 0) return true;
+    if (p.indexOf('/play/computer') === 0) return true;
+    if (p.indexOf('/play/coach') === 0) return true;
+    return false;
+  }
+
   function isGameLive() {
+    if (isGamePageUrl() && hasVisibleBoard()) return true;
     if (getActiveColorFromClocks()) return true;
     if (hasMoveListActivity()) return true;
     if (hasLiveGameControls()) return true;
     return false;
   }
 
+  function fenActiveColor(fen) {
+    if (!fen || !fen.includes(' ')) return null;
+    const c = fen.split(' ')[1];
+    return c === 'b' || c === 'w' ? c : null;
+  }
+
   function resolveActiveColor(fenFromBoard) {
-    return getActiveColorFromClocks() ||
-           getActiveColorFromMoveList() ||
-           (fenFromBoard && fenFromBoard.includes(' b ') ? 'b' : null) ||
-           'w';
+    const clockActive = getActiveColorFromClocks();
+    if (clockActive) return clockActive;
+    const fromList = getActiveColorFromMoveList();
+    if (fromList) return fromList;
+    return fenActiveColor(fenFromBoard) || 'w';
+  }
+
+  function applyResolvedActive(fen) {
+    if (!fen || !fen.includes('/')) return fen;
+    const resolved = resolveActiveColor(fen);
+    const parts = fen.split(' ');
+    if (resolved && parts[1] !== resolved) {
+      parts[1] = resolved;
+      return parts.join(' ');
+    }
+    return fen;
   }
 
   function sendFEN(fen, force) {
     if (!fen || !fen.includes('/')) return;
+    fen = applyResolvedActive(fen);
     const orientation = getBoardOrientation();
     const gameLive = isGameLive();
-    window.dispatchEvent(new CustomEvent('__chessAutoState', {
-      detail: { fen, orientation, force: !!force, gameLive: gameLive }
+    const activeColor = resolveActiveColor(fen);
+    document.dispatchEvent(new CustomEvent(EVT.state, {
+      detail: { fen, orientation, force: !!force, gameLive: gameLive, activeColor: activeColor },
+      bubbles: true
     }));
   }
 
@@ -308,12 +375,14 @@
 
   let lastFEN = null;
   let lastOrientation = null;
+  let lastGameLiveSent = false;
   let noFENCount = 0;
   let sentOrientationForce = false;
 
   function poll(forceStateSend) {
-    const fen = findFEN();
+    let fen = findFEN();
     const orientation = getBoardOrientation();
+    const gameLiveNow = isGameLive();
 
     if (!fen) {
       noFENCount++;
@@ -321,13 +390,21 @@
       return;
     }
     noFENCount = 0;
+    fen = applyResolvedActive(fen);
 
     if (fen !== lastFEN) {
       lastFEN = fen;
       lastOrientation = orientation;
+      lastGameLiveSent = gameLiveNow;
       sentOrientationForce = false;
       dbg('FEN: ' + fen.substring(0, 24) + '... renk:' + (orientation || '?'));
       sendFEN(fen, false);
+      return;
+    }
+
+    if (gameLiveNow !== lastGameLiveSent) {
+      lastGameLiveSent = gameLiveNow;
+      sendFEN(fen, true);
       return;
     }
 
@@ -347,9 +424,246 @@
   setInterval(poll, 350);
   [50, 150, 300, 600, 1000, 1500, 2500, 4000, 6000, 10000].forEach((ms) => setTimeout(poll, ms));
 
-  window.addEventListener('__chessAutoRequestState', function () {
+  document.addEventListener(EVT.reqState, function () {
     poll(true);
   });
+
+  function algToSquareClass(sq) {
+    const file = sq.charCodeAt(0) - 97 + 1;
+    const rank = parseInt(sq[1], 10);
+    return 'square-' + file + rank;
+  }
+
+  function algToNumeric(sq) {
+    if (!sq || sq.length !== 2) return null;
+    const file = sq.charCodeAt(0) - 97 + 1;
+    const rank = parseInt(sq[1], 10);
+    if (file >= 1 && file <= 8 && rank >= 1 && rank <= 8) return file + '' + rank;
+    return null;
+  }
+
+  function squareFromClassList(className, sq) {
+    const cls = algToSquareClass(sq);
+    const num = algToNumeric(sq);
+    const parts = (className || '').split(/\s+/);
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p === cls || p === 'square-' + num) return true;
+      const m = p.match(/^square-(\d)(\d)$/);
+      if (m) {
+        const alg = 'abcdefgh'[parseInt(m[1], 10) - 1] + m[2];
+        if (alg === sq) return true;
+      }
+    }
+    return false;
+  }
+
+  function walkShadowRoots(node, out, depth) {
+    if (!node || depth > 8) return;
+    if (node.shadowRoot) {
+      out.push(node.shadowRoot);
+      const kids = node.shadowRoot.querySelectorAll('*');
+      for (let i = 0; i < kids.length; i++) walkShadowRoots(kids[i], out, depth + 1);
+    }
+  }
+
+  function boardRect() {
+    const candidates = [
+      document.getElementById('board-play-computer'),
+      document.getElementById('board-single'),
+      document.getElementById('game-board'),
+      document.querySelector('wc-chess-board'),
+      document.querySelector('chess-board'),
+      document.querySelector('#board-layout-chessboard'),
+      document.querySelector('.board-board')
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 100 && r.height > 100) return { el: el, rect: r };
+    }
+    return null;
+  }
+
+  function getBoardEl() {
+    const bi = boardRect();
+    return bi ? bi.el : null;
+  }
+
+  function sqCenter(sq) {
+    const bi = boardRect();
+    if (!bi) return null;
+    const isFlipped = bi.el.classList.contains('flipped') || bi.el.classList.contains('board-flipped');
+    const f = sq.charCodeAt(0) - 97;
+    const rank = parseInt(sq[1], 10) - 1;
+    const cw = bi.rect.width / 8;
+    const ch = bi.rect.height / 8;
+    let fileIdx = f;
+    let rankIdx = 7 - rank;
+    if (isFlipped) {
+      fileIdx = 7 - f;
+      rankIdx = rank;
+    }
+    return { x: bi.rect.left + fileIdx * cw + cw / 2, y: bi.rect.top + rankIdx * ch + ch / 2 };
+  }
+
+  function collectBoardRoots() {
+    const roots = [];
+    const cb = document.querySelector('chess-board, wc-chess-board');
+    if (cb) {
+      walkShadowRoots(cb, roots, 0);
+      roots.push(cb);
+    }
+    const extra = document.querySelectorAll('#board-play-computer, #board-single, #game-board, .board-board');
+    for (let i = 0; i < extra.length; i++) {
+      walkShadowRoots(extra[i], roots, 0);
+      roots.push(extra[i]);
+    }
+    return roots;
+  }
+
+  function getPieceAt(sq) {
+    const cls = algToSquareClass(sq);
+    const roots = collectBoardRoots();
+    for (let r = 0; r < roots.length; r++) {
+      const root = roots[r];
+      if (!root || !root.querySelectorAll) continue;
+      const el = root.querySelector('.piece.' + cls);
+      if (el) return el;
+      const pieces = root.querySelectorAll('.piece');
+      for (let j = 0; j < pieces.length; j++) {
+        if (squareFromClassList(pieces[j].className, sq)) return pieces[j];
+      }
+    }
+    return null;
+  }
+
+  function getInteractionSurface() {
+    const bi = boardRect();
+    if (!bi) return null;
+    const sr = bi.el.shadowRoot;
+    if (sr) {
+      return sr.querySelector('.cg-board, .cg-wrap, .board') || sr;
+    }
+    return bi.el;
+  }
+
+  function nativeEventCtors() {
+    const saved = window['_cfx4.native'];
+    return {
+      PointerEvent: (saved && saved.PointerEvent) || window.PointerEvent,
+      MouseEvent: (saved && saved.MouseEvent) || window.MouseEvent
+    };
+  }
+
+  function dispatchAt(target, type, x, y, buttons) {
+    const el = target || document.elementFromPoint(x, y);
+    if (!el) return false;
+    const ctors = nativeEventCtors();
+    const opts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX: x,
+      clientY: y,
+      screenX: window.screenX + x,
+      screenY: window.screenY + y,
+      button: 0,
+      buttons: buttons || 0,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+      detail: type === 'click' ? 1 : 0
+    };
+    try {
+      if (type.indexOf('pointer') === 0) {
+        el.dispatchEvent(new ctors.PointerEvent(type, opts));
+      } else if (type.indexOf('mouse') === 0 || type === 'click') {
+        el.dispatchEvent(new ctors.MouseEvent(type, opts));
+      }
+      const mouseType = type.replace('pointer', 'mouse');
+      if (mouseType !== type && mouseType.indexOf('mouse') === 0) {
+        el.dispatchEvent(new ctors.MouseEvent(mouseType, opts));
+      }
+    } catch (err) {
+      dbg('EV:' + err.message);
+      return false;
+    }
+    return true;
+  }
+
+  function playSyntheticMove(from, to, mode, done) {
+    const piece = getPieceAt(from);
+    const bi = boardRect();
+    const surface = getInteractionSurface();
+    if (!piece || !bi || !surface) {
+      if (done) done(false);
+      return false;
+    }
+    const tp = sqCenter(to);
+    if (!tp) {
+      if (done) done(false);
+      return false;
+    }
+    const fr = piece.getBoundingClientRect();
+    const sx = fr.left + fr.width / 2;
+    const sy = fr.top + fr.height / 2;
+
+    dispatchAt(surface, 'pointerover', sx, sy, 0);
+    dispatchAt(surface, 'pointerenter', sx, sy, 0);
+    dispatchAt(piece, 'pointerdown', sx, sy, 1);
+    dispatchAt(piece, 'mousedown', sx, sy, 1);
+
+    function finishUp() {
+      try {
+        dispatchAt(null, 'pointerup', tp.x, tp.y, 0);
+        dispatchAt(null, 'mouseup', tp.x, tp.y, 0);
+        dispatchAt(null, 'click', tp.x, tp.y, 0);
+        if (done) done(true);
+      } catch (err) {
+        dbg('UP:' + err.message);
+        if (done) done(false);
+      }
+    }
+
+    if (mode === 'click') {
+      setTimeout(function () {
+        try {
+          dispatchAt(null, 'pointermove', tp.x, tp.y, 1);
+          dispatchAt(null, 'mousemove', tp.x, tp.y, 1);
+          setTimeout(finishUp, 30);
+        } catch (err) {
+          dbg('CL:' + err.message);
+          if (done) done(false);
+        }
+      }, 45);
+      return true;
+    }
+
+    const steps = 14;
+    let step = 0;
+    setTimeout(function dragStep() {
+      try {
+        step++;
+        const t = step / steps;
+        const x = sx + (tp.x - sx) * t;
+        const y = sy + (tp.y - sy) * t;
+        dispatchAt(surface, 'pointermove', x, y, 1);
+        dispatchAt(surface, 'mousemove', x, y, 1);
+        if (step < steps) {
+          setTimeout(dragStep, 18);
+        } else {
+          setTimeout(finishUp, 25);
+        }
+      } catch (err) {
+        dbg('DR:' + err.message);
+        if (done) done(false);
+      }
+    }, 45);
+    return true;
+  }
 
   function tryMoveOnObject(obj, from, to, promo, seen, depth) {
     if (!obj || depth > 7) return false;
@@ -360,21 +674,22 @@
     const move = { from: from, to: to };
     if (promo) move.promotion = promo;
 
-    const fns = ['move', 'makeMove', 'playMove', 'tryMove', 'onUserMove', 'submitMove', 'handleUserMove', 'userMove'];
+    const uci = from + to + (promo || '');
+    const fns = ['move', 'makeMove', 'playMove', 'tryMove', 'onUserMove', 'submitMove', 'handleUserMove', 'userMove', 'sendMove', 'onMove'];
     for (let j = 0; j < fns.length; j++) {
       const fn = obj[fns[j]];
       if (typeof fn !== 'function') continue;
       try {
         const r = fn.call(obj, move);
-        if (r !== false && r !== null) return true;
+        if (r === true) return true;
       } catch (e1) {
         try {
-          fn.call(obj, from, to, promo || 'q');
-          return true;
+          const r2 = fn.call(obj, from, to, promo || 'q');
+          if (r2 === true) return true;
         } catch (e2) {
           try {
-            fn.call(obj, from + to);
-            return true;
+            const r3 = fn.call(obj, uci);
+            if (r3 === true) return true;
           } catch (e3) {}
         }
       }
@@ -394,25 +709,42 @@
     return false;
   }
 
+  function collectMoveRoots(cb) {
+    const roots = [
+      cb,
+      cb && cb.game,
+      cb && cb.component,
+      cb && cb.board,
+      cb && cb.chessboard,
+      cb && cb.__vueParentComponent && cb.__vueParentComponent.ctx,
+      cb && cb.__vueParentComponent && cb.__vueParentComponent.setupState,
+      cb && cb.__vueParentComponent && cb.__vueParentComponent.exposed,
+      cb && cb._instance && cb._instance.ctx,
+      cb && cb._instance && cb._instance.setupState,
+      cb && cb._instance && cb._instance.exposed
+    ];
+    const layout = document.getElementById('board-layout-main');
+    if (layout && layout.__vue_app__) {
+      roots.push(layout.__vue_app__);
+      try {
+        const provides = layout.__vue_app__._context && layout.__vue_app__._context.provides;
+        if (provides) {
+          Object.keys(provides).forEach(function (k) {
+            const v = provides[k];
+            if (v && typeof v === 'object') roots.push(v);
+          });
+        }
+      } catch (e) {}
+    }
+    return roots;
+  }
+
   function playMoveInPage(from, to, promo) {
-    const cb = document.getElementById('board-play-computer') ||
-               document.querySelector('wc-chess-board, chess-board');
+    const cb = getBoardEl();
     if (!cb) return false;
 
     const seen = new WeakSet();
-    const roots = [
-      cb,
-      cb.game,
-      cb.component,
-      cb.board,
-      cb.chessboard,
-      cb.__vueParentComponent && cb.__vueParentComponent.ctx,
-      cb.__vueParentComponent && cb.__vueParentComponent.setupState,
-      cb.__vueParentComponent && cb.__vueParentComponent.exposed,
-      cb._instance && cb._instance.ctx,
-      cb._instance && cb._instance.setupState,
-      cb._instance && cb._instance.exposed
-    ];
+    const roots = collectMoveRoots(cb);
 
     for (let i = 0; i < roots.length; i++) {
       if (tryMoveOnObject(roots[i], from, to, promo, seen, 0)) return true;
@@ -434,11 +766,35 @@
     return false;
   }
 
-  window.addEventListener('__chessAutoPlayMove', function (e) {
+  document.addEventListener(EVT.playMove, function (e) {
     const d = e.detail || {};
-    const ok = playMoveInPage(d.from, d.to, d.promo);
-    window.dispatchEvent(new CustomEvent('__chessAutoPlayMoveResult', { detail: { ok: ok, method: ok ? 'api' : 'none' } }));
+    let ok = false;
+    let method = 'none';
+    let reason = '';
+    if (d.synth) {
+      if (!getBoardEl()) {
+        reason = 'no-board';
+      } else if (!getPieceAt(d.from)) {
+        reason = 'no-piece';
+      } else {
+        playSyntheticMove(d.from, d.to, d.synth, function (synthOk) {
+          document.dispatchEvent(new CustomEvent(EVT.playMoveResult, {
+            detail: { ok: synthOk, method: synthOk ? d.synth : 'none', reason: synthOk ? '' : 'synth-fail' },
+            bubbles: true
+          }));
+        });
+        return;
+      }
+      ok = false;
+      method = 'none';
+    } else {
+      ok = playMoveInPage(d.from, d.to, d.promo);
+      method = ok ? 'api' : 'none';
+      if (!ok) reason = !getBoardEl() ? 'no-board' : 'api-fail';
+    }
+    document.dispatchEvent(new CustomEvent(EVT.playMoveResult, {
+      detail: { ok: ok, method: method, reason: reason },
+      bubbles: true
+    }));
   });
-
-  dbg('Inject aktif');
 })();

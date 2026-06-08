@@ -6,15 +6,15 @@
       accent: '#818cf8',
       accentDim: '#6366f1',
       glow: 'rgba(129, 140, 248, 0.4)',
-      title: 'Chess PoC',
-      badge: 'Araştırma'
+      title: 'Layout Notes',
+      badge: 'Notlar'
     },
     auto: {
       accent: '#34d399',
       accentDim: '#10b981',
       glow: 'rgba(52, 211, 153, 0.4)',
-      title: 'Chess Auto Play',
-      badge: 'Otomatik'
+      title: 'Board Helper',
+      badge: 'Yardımcı'
     }
   };
 
@@ -27,6 +27,7 @@
   }
 
   function panelId(themeKey) {
+    if (global.ChessStealth) return global.ChessStealth.panelId(themeKey);
     return themeKey === 'poc' ? 'chess-poc-panel' : 'chess-auto-panel';
   }
 
@@ -40,6 +41,9 @@
     const id = p + '-ui-styles';
     if (document.getElementById(id)) return;
     const pid = panelId(themeKey);
+    const ov = global.ChessStealth
+      ? function (k) { return global.ChessStealth.overlayClass(k); }
+      : function (k) { return 'chess-' + p + '-' + k; };
     const style = document.createElement('style');
     style.id = id;
     style.textContent = `
@@ -180,26 +184,26 @@
         font-variant-numeric: tabular-nums;
       }
       #${pid} .chess-ui-log-msg { flex: 1; font-size: 13px; color: #e2e8f0; line-height: 1.45; }
-      .chess-${p}-highlight-from {
+      .${ov('hl-from')} {
         position: fixed; pointer-events: none; z-index: 99;
         border-radius: 50%; background: rgba(52, 211, 153, 0.4);
         box-shadow: 0 0 20px rgba(52, 211, 153, 0.5);
         animation: ${p}-hl-from 1.2s ease-in-out infinite;
       }
-      .chess-${p}-highlight-to {
+      .${ov('hl-to')} {
         position: fixed; pointer-events: none; z-index: 99;
         border-radius: 50%; background: rgba(248, 113, 113, 0.45);
         box-shadow: 0 0 25px rgba(248, 113, 113, 0.55);
         animation: ${p}-hl-to 1.2s ease-in-out infinite;
       }
-      .chess-${p}-label {
+      .${ov('label')} {
         position: fixed; pointer-events: none; z-index: 101;
         background: rgba(15, 23, 42, 0.95); border: 1px solid ${t.accent};
         border-radius: 8px; padding: 6px 12px; color: ${t.accent};
         font-size: 15px; font-weight: 700;
         box-shadow: 0 4px 16px rgba(0,0,0,0.4);
       }
-      .chess-${p}-label .label-arrow { color: #f87171; margin: 0 6px; }
+      .${ov('label')} .label-arrow { color: #f87171; margin: 0 6px; }
       @keyframes ${p}-hl-from { 0%,100% { transform: scale(1); opacity: 0.75; } 50% { transform: scale(1.12); opacity: 1; } }
       @keyframes ${p}-hl-to { 0%,100% { transform: scale(1); opacity: 0.75; } 50% { transform: scale(1.15); opacity: 1; } }
     `;
@@ -243,7 +247,7 @@
           '<div class="chess-ui-row">' +
             '<span class="chess-ui-row-label">Rakip önerileri</span>' +
             '<label class="' + p + '-switch">' +
-              '<input type="checkbox" id="' + p + '-toggle-opponent" checked>' +
+              '<input type="checkbox" id="' + p + '-toggle-opponent">' +
               '<span class="' + p + '-slider"></span>' +
             '</label>' +
           '</div>' +

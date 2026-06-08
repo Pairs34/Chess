@@ -1,8 +1,13 @@
 (function () {
   'use strict';
 
-  if (window.__chessAutoContentInjected) return;
-  window.__chessAutoContentInjected = true;
+  const S = window.ChessStealth;
+  if (!S || S.isInjected('content-auto')) return;
+  S.markInjected('content-auto');
+  const EVT = S.events;
+  const EXT_ID = 'auto';
+  const sk = S.storageKey.bind(S);
+  const ov = S.overlayClass.bind(S);
 
   const STOCKFISH_URL = 'https://www.chess.com/r2/assets-chess-engine/Stockfish/stockfish-18-lite-single-7a33f10.js';
 
@@ -20,13 +25,29 @@
   let autoplayCountdownTimer = null;
   let autoplayDeadline = 0;
   let scheduledAutoplayUci = null;
+  let autoplayGen = 0;
   let observer = null;
   let lastGameLive = false;
+  let lastInjectActiveColor = null;
 
   function addLog(msg) {
     const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     logs.push({ time: time, msg: msg });
     if (window.ChessPanelUI) ChessPanelUI.renderLogs('auto', logs);
+  }
+
+  function broadcastState() {
+    const statusEl = document.getElementById('auto-status');
+    const moveEl = document.getElementById('auto-move');
+    const data = {
+      status: statusEl ? statusEl.textContent : 'Bekleniyor',
+      engine: engine ? 'Hazır' : 'Yükleniyor',
+      bestMove: lastBestMoveUCI || (moveEl ? ChessPanelUI.formatMoveDisplay(moveEl.textContent) : '-'),
+      fen: lastSentFEN || '-'
+    };
+    try {
+      chrome.runtime.sendMessage({ type: 'pocState', data: data });
+    } catch (e) {}
   }
 
   function getAutoplayEnabled() {
@@ -51,7 +72,7 @@
 
   function getPreferredPromotion() {
     const el = document.getElementById('auto-promotion-piece');
-    const v = el ? el.value : localStorage.getItem('auto-promotion-piece');
+    const v = el ? el.value : localStorage.getItem(sk('promotion-piece'));
     const c = (v || 'q').toLowerCase();
     return PROMO_CHARS[c] ? c : 'q';
   }
@@ -78,7 +99,7 @@
     return base + '=' + (PROMO_SYM[p] || p);
   }
 
-  function cancelAutoplay() {
+  function clearAutoplayTimersOnly() {
     if (autoplayTimer) {
       clearTimeout(autoplayTimer);
       autoplayTimer = null;
@@ -88,11 +109,16 @@
       autoplayCountdownTimer = null;
     }
     autoplayDeadline = 0;
+  }
+
+  function cancelAutoplay() {
+    autoplayGen++;
+    clearAutoplayTimersOnly();
     scheduledAutoplayUci = null;
   }
 
   function requestFreshState() {
-    window.dispatchEvent(new CustomEvent('__chessAutoRequestState'));
+    S.dispatch(EVT.reqState);
   }
 
   function getLoggedUser() {
@@ -176,18 +202,74 @@
   }
 
   function getUserColor() {
+    const fromPlayers = getUserColorFromPlayers();
+    if (fromPlayers) {
+      cachedBoardOrientation = fromPlayers;
+      return fromPlayers;
+    }
     if (cachedBoardOrientation === 'b' || cachedBoardOrientation === 'w') {
       return cachedBoardOrientation;
     }
-    const fromPlayers = getUserColorFromPlayers();
-    if (fromPlayers) return fromPlayers;
     return getUserColorFromBoardFlip() || 'w';
+  }
+
+  function getActiveColorFromClocks() {
+    try {
+      const running = document.querySelectorAll('.clock-running, [class*="clock-running"]');
+      for (const el of running) {
+        const cls = el.className || '';
+        const parentCls = el.parentElement ? el.parentElement.className : '';
+        const combined = cls + ' ' + parentCls;
+        if (/clock-black|player-clock-black|player-black-clock/i.test(combined)) return 'b';
+        if (/clock-white|player-clock-white|player-white-clock/i.test(combined)) return 'w';
+      }
+      const whiteActive = document.querySelector('.clock-white.clock-running, .clock-white.running, .player-clock-white.running');
+      if (whiteActive) return 'w';
+      const blackActive = document.querySelector('.clock-black.clock-running, .clock-black.running, .player-clock-black.running');
+      if (blackActive) return 'b';
+    } catch (e) {}
+    return null;
+  }
+
+  function getActiveColorFromMoveList() {
+    try {
+      const moves = document.querySelectorAll(
+        '.move-list .node-highlight-content, .move-list-item, .move-node, [data-ply], .vertical-move-list .node'
+      );
+      if (moves.length === 0) return null;
+      const last = moves[moves.length - 1];
+      const plyAttr = last.getAttribute('data-ply');
+      if (plyAttr) {
+        const ply = parseInt(plyAttr, 10);
+        if (!isNaN(ply)) return ply % 2 === 0 ? 'w' : 'b';
+      }
+      const moveNum = document.querySelectorAll('.move-list .move, .move-text-component').length;
+      if (moveNum > 0) return moveNum % 2 === 0 ? 'b' : 'w';
+    } catch (e) {}
+    return null;
+  }
+
+  function getActiveColor(fen) {
+    const clock = getActiveColorFromClocks();
+    if (clock) return clock;
+    const fromList = getActiveColorFromMoveList();
+    if (fromList) return fromList;
+    if (lastInjectActiveColor === 'b' || lastInjectActiveColor === 'w') return lastInjectActiveColor;
+    const fenActive = fen && fen.split(' ')[1];
+    if (fenActive === 'b' || fenActive === 'w') return fenActive;
+    return 'w';
+  }
+
+  function canStillPlayMove(fenBefore, from) {
+    if (!fenBefore || !from) return false;
+    if (getActiveColor(fenBefore) !== getUserColor()) return false;
+    if (!getPieceElement(from)) return false;
+    return getActiveColor(lastSentFEN || fenBefore) === getUserColor();
   }
 
   function isUsersTurn(fen) {
     if (!fen) return false;
-    const active = (fen.split(' ')[1] || 'w');
-    return active === getUserColor();
+    return getActiveColor(fen) === getUserColor();
   }
 
   function watchBoard() {
@@ -212,20 +294,24 @@
   }
 
   function createPanel() {
-    if (document.getElementById('chess-auto-panel')) return;
+    const panelId = ChessPanelUI.panelId('auto');
+    if (document.getElementById(panelId)) return;
     ChessPanelUI.injectStyles('auto');
 
     const panel = document.createElement('div');
-    panel.id = 'chess-auto-panel';
+    panel.id = panelId;
     panel.className = 'chess-ui-panel';
+    panel.setAttribute('data-cfx', S.ns);
     panel.innerHTML = ChessPanelUI.buildPanelHtml('auto', {
       showUserColor: true,
       settingsHtml: ChessPanelUI.buildAutoplaySettingsHtml()
     });
     document.body.appendChild(panel);
 
-    const savedLeft = localStorage.getItem('auto-panel-left');
-    const savedTop = localStorage.getItem('auto-panel-top');
+    S.migrateStorage('auto-panel-left', 'panel-left');
+    S.migrateStorage('auto-panel-top', 'panel-top');
+    const savedLeft = localStorage.getItem(sk('panel-left'));
+    const savedTop = localStorage.getItem(sk('panel-top'));
     if (savedLeft !== null && savedTop !== null) {
       panel.style.left = savedLeft;
       panel.style.top = savedTop;
@@ -234,26 +320,31 @@
     }
 
     const toggleOpponent = document.getElementById('auto-toggle-opponent');
-    const savedOpponent = localStorage.getItem('auto-allow-opponent');
+    S.migrateStorage('auto-allow-opponent', 'allow-opponent');
+    const savedOpponent = localStorage.getItem(sk('allow-opponent'));
     if (toggleOpponent && savedOpponent !== null) toggleOpponent.checked = savedOpponent === 'true';
 
     const togglePlay = document.getElementById('auto-toggle-play');
-    const savedPlay = localStorage.getItem('auto-autoplay');
+    S.migrateStorage('auto-autoplay', 'autoplay');
+    const savedPlay = localStorage.getItem(sk('autoplay'));
     if (togglePlay && savedPlay !== null) togglePlay.checked = savedPlay === 'true';
 
     const minEl = document.getElementById('auto-delay-min');
     const maxEl = document.getElementById('auto-delay-max');
-    const savedMin = localStorage.getItem('auto-delay-min');
-    const savedMax = localStorage.getItem('auto-delay-max');
+    S.migrateStorage('auto-delay-min', 'delay-min');
+    S.migrateStorage('auto-delay-max', 'delay-max');
+    const savedMin = localStorage.getItem(sk('delay-min'));
+    const savedMax = localStorage.getItem(sk('delay-max'));
     if (minEl && savedMin) minEl.value = savedMin;
     if (maxEl && savedMax) maxEl.value = savedMax;
 
     const promoEl = document.getElementById('auto-promotion-piece');
-    const savedPromo = localStorage.getItem('auto-promotion-piece');
+    S.migrateStorage('auto-promotion-piece', 'promotion-piece');
+    const savedPromo = localStorage.getItem(sk('promotion-piece'));
     if (promoEl) {
       if (savedPromo && PROMO_CHARS[savedPromo]) promoEl.value = savedPromo;
       promoEl.addEventListener('change', () => {
-        localStorage.setItem('auto-promotion-piece', promoEl.value);
+        localStorage.setItem(sk('promotion-piece'), promoEl.value);
         addLog('Terfi taşı: ' + (PROMO_LABEL[promoEl.value] || promoEl.value));
         if (lastBestMoveUCI && lastSentFEN && isPromotionMove(lastBestMoveUCI, lastSentFEN)) {
           lastBestMoveUCI = applyPromotionPreference(lastBestMoveUCI, lastSentFEN);
@@ -283,20 +374,20 @@
       panel.style.top = topVal;
       panel.style.bottom = 'auto';
       panel.style.right = 'auto';
-      localStorage.setItem('auto-panel-left', leftVal);
-      localStorage.setItem('auto-panel-top', topVal);
+      localStorage.setItem(sk('panel-left'), leftVal);
+      localStorage.setItem(sk('panel-top'), topVal);
     });
 
     document.addEventListener('mouseup', () => { isDragging = false; });
 
     const persistDelay = () => {
-      if (minEl) localStorage.setItem('auto-delay-min', minEl.value);
-      if (maxEl) localStorage.setItem('auto-delay-max', maxEl.value);
+      if (minEl) localStorage.setItem(sk('delay-min'), minEl.value);
+      if (maxEl) localStorage.setItem(sk('delay-max'), maxEl.value);
     };
 
     if (toggleOpponent) {
       toggleOpponent.addEventListener('change', () => {
-        localStorage.setItem('auto-allow-opponent', toggleOpponent.checked);
+        localStorage.setItem(sk('allow-opponent'), toggleOpponent.checked);
         addLog('Rakip önerileri: ' + (toggleOpponent.checked ? 'Açık' : 'Kapalı'));
         lastCompletedFEN = null;
         if (lastSentFEN) {
@@ -308,7 +399,7 @@
 
     if (togglePlay) {
       togglePlay.addEventListener('change', () => {
-        localStorage.setItem('auto-autoplay', togglePlay.checked);
+        localStorage.setItem(sk('autoplay'), togglePlay.checked);
         addLog('Otomatik oyna: ' + (togglePlay.checked ? 'Açık' : 'Kapalı'));
         if (!togglePlay.checked) cancelAutoplay();
         else if (lastBestMoveUCI && isUsersTurn(lastSentFEN)) scheduleAutoplay(lastBestMoveUCI);
@@ -338,6 +429,7 @@
     } else {
       e.textContent = s;
     }
+    if (id === 'auto-status' || id === 'auto-move') broadcastState();
   }
 
   function updateUserColorDisplay() {
@@ -376,14 +468,13 @@
     }
 
     const userColor = getUserColor();
-    const parts = fen.split(' ');
-    const activeColor = parts[1] || 'w';
+    const activeColor = getActiveColor(fen);
     lastActiveColor = activeColor;
     const isOpponentTurn = activeColor !== userColor;
     const fenChanged = fen !== lastSentFEN;
 
     const toggleOpponent = document.getElementById('auto-toggle-opponent');
-    const allowOpponent = toggleOpponent ? toggleOpponent.checked : true;
+    const allowOpponent = toggleOpponent ? toggleOpponent.checked : false;
 
     if (fenChanged) cancelAutoplay();
 
@@ -392,6 +483,9 @@
       txt('auto-move', 'Rakip sırası');
       txt('auto-status', 'Rakip bekleniyor...');
       addLog('Rakip sırası (' + activeColor.toUpperCase() + ')');
+      cancelAutoplay();
+      lastSentFEN = fen;
+      lastActiveColor = activeColor;
       if (isAnalyzing && engine) engine.postMessage('stop');
       isAnalyzing = false;
       queuedFEN = null;
@@ -509,7 +603,7 @@
   }
 
   function clearOverlay() {
-    document.querySelectorAll('.chess-auto-arrow, .chess-auto-highlight-from, .chess-auto-highlight-to, .chess-auto-label').forEach(e => e.remove());
+    document.querySelectorAll('.' + ov('arrow') + ', .' + ov('hl-from') + ', .' + ov('hl-to') + ', .' + ov('label')).forEach(e => e.remove());
   }
 
   const PIECE_SYMS = { 'wk':'♔','wq':'♕','wr':'♖','wb':'♗','wn':'♘','wp':'♙','bk':'♚','bq':'♛','br':'♜','bb':'♝','bn':'♞','bp':'♟' };
@@ -557,16 +651,22 @@
     return null;
   }
 
-  function appearsAcceptedOnBoard(from, to, fenBefore) {
-    const mover = (fenBefore && fenBefore.split(' ')[1]) || 'w';
+  function isMoveAccepted(fenBefore, from, to) {
+    const userColor = getUserColor();
+    const clockNow = getActiveColorFromClocks();
+    if (clockNow && clockNow !== userColor) return true;
+
+    const fenNow = lastSentFEN || '';
+    if (fenNow && fenBefore && fenNow !== fenBefore) {
+      const activeBefore = getActiveColor(fenBefore);
+      const activeNow = getActiveColor(fenNow);
+      if (activeNow !== activeBefore && activeNow !== userColor) return true;
+    }
+
     const fromNow = getPieceElement(from);
     const toNow = getPieceElement(to);
-    const fromCode = getPieceCode(fromNow);
     const toCode = getPieceCode(toNow);
-
-    if (!fromNow) return true;
-    if (fromCode && fromCode.charAt(0) !== mover) return true;
-    if (toCode && toCode.charAt(0) === mover) return true;
+    if (!fromNow && toCode && toCode.charAt(0) === userColor) return true;
     return false;
   }
 
@@ -608,12 +708,49 @@
     const onResult = function (e) {
       ok = !!(e.detail && e.detail.ok);
     };
-    window.addEventListener('__chessAutoPlayMoveResult', onResult);
-    window.dispatchEvent(new CustomEvent('__chessAutoPlayMove', {
-      detail: { from: from, to: to, promo: promo || null }
-    }));
-    window.removeEventListener('__chessAutoPlayMoveResult', onResult);
+    document.addEventListener(EVT.playMoveResult, onResult);
+    S.dispatch(EVT.playMove, { from: from, to: to, promo: promo || null });
+    document.removeEventListener(EVT.playMoveResult, onResult);
     return ok;
+  }
+
+  function playMoveViaInjectSynthetic(from, to, synthMode, cb) {
+    let settled = false;
+    const onResult = function (e) {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener(EVT.playMoveResult, onResult);
+      const ok = !!(e.detail && e.detail.ok);
+      const reason = (e.detail && e.detail.reason) || '';
+      if (!ok && reason) addLog('Sentetik (' + synthMode + '): ' + reason);
+      if (cb) cb(ok);
+    };
+    document.addEventListener(EVT.playMoveResult, onResult);
+    S.dispatch(EVT.playMove, { from: from, to: to, synth: synthMode || 'drag' });
+    setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener(EVT.playMoveResult, onResult);
+      addLog('Sentetik (' + synthMode + '): timeout');
+      if (cb) cb(false);
+    }, 1200);
+  }
+
+  function playMoveViaPageApiRetry(from, to, promo, maxAttempts, cb) {
+    let attempt = 0;
+    function run() {
+      if (playMoveViaPageApi(from, to, promo)) {
+        cb(true);
+        return;
+      }
+      attempt++;
+      if (attempt < maxAttempts) {
+        setTimeout(run, 100 + attempt * 80);
+        return;
+      }
+      cb(false);
+    }
+    run();
   }
 
   function fireBoardPointer(board, type, x, y, buttons) {
@@ -788,12 +925,14 @@
     const maxWaitMs = 2600;
 
     function check() {
-      releaseDragState();
-      const fenNow = lastSentFEN || '';
-      const accepted = (fenNow && fenNow !== fenBefore) || appearsAcceptedOnBoard(normalized.substring(0, 2), normalized.substring(2, 4), fenBefore);
+      const from = normalized.substring(0, 2);
+      const to = normalized.substring(2, 4);
+      const accepted = isMoveAccepted(fenBefore, from, to);
       if (accepted) {
         addLog('Hamle onaylandı (' + method + '): ' + normalized);
-        lastCompletedFEN = null;
+        cancelAutoplay();
+        lastBestMoveUCI = null;
+        lastCompletedFEN = lastSentFEN || fenBefore;
         return;
       }
 
@@ -838,7 +977,6 @@
       return false;
     }
     clearOverlay();
-    releaseDragState();
 
     const normalized = applyPromotionPreference(uci, lastSentFEN);
     const from = normalized.substring(0, 2);
@@ -858,41 +996,56 @@
       return false;
     }
 
-    if (playMoveByClickDrop(from, to)) {
+    function afterAttempt(method, ok) {
+      if (!ok) return false;
       if (isPromo) handlePromotion(promo);
-      releaseDragState();
-      verifyMoveAccepted(fenBefore, normalized, 'tıkla', {
+      verifyMoveAccepted(fenBefore, normalized, method, {
         used: false,
-        method: 'API',
+        method: method === 'API' ? 'tıkla' : (method === 'tıkla' ? 'sürükle' : null),
         promo: promo,
-        fn: function () {
-          return playMoveViaPageApi(from, to, promo);
-        }
+        fn: method === 'API' ? function () { return playMoveByClickDrop(from, to); }
+          : (method === 'tıkla' ? function () { return playMoveByDrag(from, to); } : null)
       });
       return true;
     }
 
-    if (playMoveByDrag(from, to)) {
-      if (isPromo) handlePromotion(promo);
-      verifyMoveAccepted(fenBefore, normalized, 'sürükle', {
-        used: false,
-        method: 'API',
-        promo: promo,
-        fn: function () {
-          return playMoveViaPageApi(from, to, promo);
+    function tryApiFallback() {
+      if (!canStillPlayMove(fenBefore, from)) {
+        addLog('Sıra sende değil, hamle iptal');
+        return;
+      }
+      addLog('Sentetik başarısız, API deneniyor...');
+      if (playMoveViaPageApi(from, to, promo)) {
+        afterAttempt('API', true);
+        return;
+      }
+      playMoveViaPageApiRetry(from, to, promo, 4, function (apiOk) {
+        if (!canStillPlayMove(fenBefore, from)) {
+          addLog('Sıra sende değil, hamle iptal');
+          return;
         }
+        if (apiOk) {
+          afterAttempt('API', true);
+          return;
+        }
+        addLog('Hamle oynanamadı: ' + from + ' -> ' + to);
+        txt('auto-status', 'Hamle oynanamadı');
       });
-      return true;
     }
 
-    if (playMoveViaPageApi(from, to, promo)) {
-      if (isPromo) handlePromotion(promo);
-      verifyMoveAccepted(fenBefore, normalized, 'API');
-      return true;
-    }
-
-    releaseDragState();
-    addLog('Hamle oynanamadı: ' + from + ' -> ' + to);
+    playMoveViaInjectSynthetic(from, to, 'click', function (clickOk) {
+      if (clickOk) {
+        afterAttempt('tıkla', true);
+        return;
+      }
+      playMoveViaInjectSynthetic(from, to, 'drag', function (dragOk) {
+        if (dragOk) {
+          afterAttempt('sürükle', true);
+          return;
+        }
+        tryApiFallback();
+      });
+    });
     return false;
   }
 
@@ -900,9 +1053,12 @@
     if (!getAutoplayEnabled()) return;
     if (!lastGameLive) return;
     if (!isUsersTurn(lastSentFEN)) return;
+    const userColor = getUserColor();
+    if (getActiveColor(lastSentFEN) !== userColor) return;
     const normalized = applyPromotionPreference(uci, lastSentFEN);
     if (autoplayTimer && scheduledAutoplayUci === normalized) return;
     cancelAutoplay();
+    const gen = autoplayGen;
     scheduledAutoplayUci = normalized;
     const range = getDelayRangeSec();
     const delayMs = (range.min + Math.random() * (range.max - range.min)) * 1000;
@@ -910,29 +1066,41 @@
     addLog('Otomatik hamle ' + Math.ceil(delayMs / 1000) + ' sn sonra');
 
     autoplayCountdownTimer = setInterval(() => {
+      if (gen !== autoplayGen) return;
       const left = Math.max(0, Math.ceil((autoplayDeadline - Date.now()) / 1000));
       if (left > 0) txt('auto-status', 'Otomatik: ' + left + ' sn');
-    }, 500);
+    }, 400);
 
     autoplayTimer = setTimeout(() => {
+      if (gen !== autoplayGen) return;
       const moveUci = scheduledAutoplayUci;
-      cancelAutoplay();
-      requestFreshState();
-      setTimeout(() => {
-        if (!isUsersTurn(lastSentFEN)) {
+      const myGen = gen;
+      clearAutoplayTimersOnly();
+      scheduledAutoplayUci = null;
+
+      function attemptPlay(tries) {
+        if (myGen !== autoplayGen) return;
+        requestFreshState();
+        setTimeout(function () {
+          if (myGen !== autoplayGen) return;
+          if (isUsersTurn(lastSentFEN)) {
+            const played = playMoveUci(moveUci);
+            if (played) {
+              clearOverlay();
+              txt('auto-status', 'Hamle gönderiliyor...');
+              lastBestMoveUCI = null;
+            }
+            return;
+          }
+          if (tries < 10) {
+            attemptPlay(tries + 1);
+            return;
+          }
           addLog('Sıra değişti, otomatik iptal');
-          return;
-        }
-        if (playMoveUci(moveUci)) {
-          clearOverlay();
-          txt('auto-status', 'Hamle gönderiliyor...');
-          lastBestMoveUCI = null;
-          scheduledAutoplayUci = null;
-        } else {
-          txt('auto-status', 'Hamle oynanamadı');
-          releaseDragState();
-        }
-      }, 180);
+          txt('auto-status', 'Sıra rakipte');
+        }, 100);
+      }
+      attemptPlay(0);
     }, delayMs);
   }
 
@@ -947,7 +1115,7 @@
 
     [fp, tp].forEach((p, i) => {
       const d = document.createElement('div');
-      d.className = i === 0 ? 'chess-auto-highlight-from' : 'chess-auto-highlight-to';
+      d.className = i === 0 ? ov('hl-from') : ov('hl-to');
       Object.assign(d.style, {
         left: (p.x - p.w / 2) + 'px',
         top: (p.y - p.h / 2) + 'px',
@@ -958,18 +1126,19 @@
     });
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'chess-auto-arrow');
+    svg.setAttribute('class', ov('arrow'));
     svg.setAttribute('width', '100%');
     svg.setAttribute('height', '100%');
     svg.style.cssText = 'position:fixed;top:0;left:0;pointer-events:none;z-index:100';
     const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-    defs.innerHTML = '<marker id="auto-ah" markerWidth="14" markerHeight="10" refX="14" refY="5" orient="auto"><polygon points="0 0,14 5,0 10" fill="#4ecca3" opacity="0.9"/></marker>';
+    const markerId = 'cfx-' + S.ns + '-ah';
+    defs.innerHTML = '<marker id="' + markerId + '" markerWidth="14" markerHeight="10" refX="14" refY="5" orient="auto"><polygon points="0 0,14 5,0 10" fill="#4ecca3" opacity="0.9"/></marker>';
     svg.appendChild(defs);
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
     Object.entries({
       x1: fp.x, y1: fp.y, x2: tp.x, y2: tp.y,
       stroke: '#4ecca3', 'stroke-width': '5', 'stroke-linecap': 'round',
-      'stroke-dasharray': '8,4', 'marker-end': 'url(#auto-ah)', opacity: '0.9'
+      'stroke-dasharray': '8,4', 'marker-end': 'url(#' + markerId + ')', opacity: '0.9'
     }).forEach(([k, v]) => line.setAttribute(k, v));
     svg.appendChild(line);
     document.body.appendChild(svg);
@@ -998,7 +1167,7 @@
     } catch (e) {}
 
     const label = document.createElement('div');
-    label.className = 'chess-auto-label';
+    label.className = ov('label');
     label.innerHTML = '<span style="font-size:18px">' + sym + '</span><span class="label-arrow">→</span><span>' + to + '</span>';
     label.style.left = (tp.x + tp.w / 2 + 8) + 'px';
     label.style.top = (tp.y - tp.h / 2 - 6) + 'px';
@@ -1007,6 +1176,11 @@
 
   async function startEngine() {
     if (engine) return;
+    if (!S.claimEngineLock(EXT_ID)) {
+      addLog('Motor başka eklenti tarafından kullanılıyor');
+      txt('auto-status', 'Motor paylaşımlı mod');
+      return;
+    }
     txt('auto-status', 'Stockfish yükleniyor...');
     addLog('Stockfish yükleniyor...');
     try {
@@ -1026,12 +1200,11 @@
             analyzeFen(nextFEN);
             return;
           }
-          const parts = lastSentFEN ? lastSentFEN.split(' ') : [];
-          const activeColor = parts[1] || 'w';
+          const activeColor = lastSentFEN ? getActiveColor(lastSentFEN) : 'w';
           const userColor = getUserColor();
           const isOpponentTurn = activeColor !== userColor;
           const toggleOpponent = document.getElementById('auto-toggle-opponent');
-          const allowOpponent = toggleOpponent ? toggleOpponent.checked : true;
+          const allowOpponent = toggleOpponent ? toggleOpponent.checked : false;
           if (isOpponentTurn && !allowOpponent) {
             clearOverlay();
             return;
@@ -1046,7 +1219,7 @@
               showSuggestion(bm);
             }
             lastBestMoveUCI = bm;
-            if (!isOpponentTurn) scheduleAutoplay(bm);
+            if (!isOpponentTurn && isUsersTurn(lastSentFEN)) scheduleAutoplay(bm);
           } else {
             clearOverlay();
             txt('auto-move', 'Öneri: -');
@@ -1085,11 +1258,15 @@
     }
   }
 
-  window.addEventListener('__chessAutoState', (e) => {
+  S.on(EVT.state, (e) => {
     const fen = e.detail && e.detail.fen;
     const orientation = e.detail && e.detail.orientation;
     const force = e.detail && e.detail.force;
     const gameLive = !!(e.detail && e.detail.gameLive);
+    const activeColor = e.detail && e.detail.activeColor;
+    if (activeColor === 'b' || activeColor === 'w') {
+      lastInjectActiveColor = activeColor;
+    }
 
     if (gameLive !== lastGameLive) {
       lastGameLive = gameLive;
@@ -1129,23 +1306,38 @@
     }
   });
 
-  window.addEventListener('__chessAutoDebug', (e) => {
+  S.on(EVT.debug, (e) => {
     if (e.detail && e.detail.msg) txt('auto-debug', e.detail.msg);
   });
 
-  function injectScript() {
-    const s = document.createElement('script');
-    s.src = chrome.runtime.getURL('inject.js');
-    s.onload = () => s.remove();
-    (document.head || document.documentElement).appendChild(s);
+  function watchManualPlay() {
+    const board = getChessBoard();
+    if (!board || board.__cfxManualWatch) return;
+    board.__cfxManualWatch = true;
+    board.addEventListener('pointerdown', function (e) {
+      if (e.isTrusted) {
+        cancelAutoplay();
+        scheduledAutoplayUci = null;
+      }
+    }, true);
   }
 
   function init() {
+    if (!S.isPrimaryExtension(EXT_ID)) return;
+    S.forceEngineLock(EXT_ID);
+    window.addEventListener('pagehide', function () {
+      S.releaseEngineLock(EXT_ID);
+    });
     createPanel();
     txt('auto-status', 'Başlatılıyor...');
-    injectScript();
+    S.injectPageScript(function () { return chrome.runtime.getURL('inject.js'); })
+      .then(function () { requestFreshState(); })
+      .catch(function () { addLog('Sayfa köprüsü yüklenemedi'); });
     startEngine();
+    broadcastState();
     watchBoard();
+    watchManualPlay();
+    setInterval(watchManualPlay, 3000);
     updateUserColorDisplay();
 
     let colorChecks = 0;
