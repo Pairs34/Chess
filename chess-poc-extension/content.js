@@ -25,6 +25,119 @@
   let lastGameLive = false;
   let cachedBoardOrientation = null;
   let observer = null;
+  let _pvLines = [];
+  let _pvDepth = 0;
+  let _currentOpeningLine = null;
+  let _lastGameId = 0;
+
+  const OPENING_BOOK = {
+    w: [
+      { name: 'Sicilian Invite',     moves: ['e2e4'] },
+      { name: 'Ruy Lopez Invite',    moves: ['e2e4'] },
+      { name: 'Italian Invite',      moves: ['e2e4'] },
+      { name: 'Queens Gambit',       moves: ['d2d4', 'c2c4'] },
+      { name: 'London System',       moves: ['d2d4', 'c1f4'] },
+      { name: 'Catalan',             moves: ['d2d4', 'c2c4', 'g2g3', 'f1g2'] },
+      { name: 'English Opening',     moves: ['c2c4'] },
+      { name: 'Reti Opening',        moves: ['g1f3', 'g2g3', 'f1g2'] },
+      { name: 'Kings Indian Attack', moves: ['g1f3', 'g2g3', 'f1g2', 'e1g1', 'e2e4'] },
+      { name: 'Vienna Game',         moves: ['e2e4', 'b1c3'] },
+      { name: 'Scotch Game',         moves: ['e2e4', 'd2d4'] },
+      { name: 'Bird Opening',        moves: ['f2f4'] }
+    ],
+    b: [
+      { name: 'Sicilian Defense',     against: 'e2e4', moves: ['e7e5'] },
+      { name: 'Sicilian Najdorf',     against: 'e2e4', moves: ['c7c5', 'd7d6', 'a7a6'] },
+      { name: 'Sicilian Dragon',      against: 'e2e4', moves: ['c7c5', 'd7d6', 'g8f6', 'g7g6'] },
+      { name: 'French Defense',       against: 'e2e4', moves: ['e7e6', 'd7d5'] },
+      { name: 'Caro-Kann',            against: 'e2e4', moves: ['c7c6', 'd7d5'] },
+      { name: 'Kings Indian',         against: 'd2d4', moves: ['g8f6', 'g7g6', 'f8g7', 'e8g8', 'd7d6'] },
+      { name: 'Queens Gambit Declined', against: 'd2d4', moves: ['d7d5', 'e7e6'] },
+      { name: 'Slav Defense',         against: 'd2d4', moves: ['d7d5', 'c7c6'] },
+      { name: 'Nimzo-Indian',         against: 'd2d4', moves: ['g8f6', 'e7e6', 'f8b4'] },
+      { name: 'Grunfeld Defense',     against: 'd2d4', moves: ['g8f6', 'g7g6', 'd7d5'] },
+      { name: 'Dutch Defense',        against: 'd2d4', moves: ['f7f5'] },
+      { name: 'Pirc Defense',         against: 'e2e4', moves: ['d7d6', 'g8f6', 'g7g6'] }
+    ]
+  };
+
+  function getMoveNumber(fen) {
+    if (!fen) return 1;
+    const parts = fen.split(' ');
+    const fullmove = parseInt(parts[5], 10);
+    return isNaN(fullmove) ? 1 : fullmove;
+  }
+
+  function selectOpeningLine(color, opponentFirstMove) {
+    const lines = OPENING_BOOK[color];
+    if (!lines || lines.length === 0) return null;
+    let candidates;
+    if (color === 'b' && opponentFirstMove) {
+      candidates = lines.filter(function (l) {
+        return !l.against || l.against === opponentFirstMove;
+      });
+      if (candidates.length === 0) candidates = lines;
+    } else {
+      candidates = lines;
+    }
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  function getOpeningMove(fen, userColor) {
+    const moveNum = getMoveNumber(fen);
+    const activeColor = fen ? (fen.split(' ')[1] || 'w') : 'w';
+    if (activeColor !== userColor) return null;
+    const maxBookDepth = 5;
+    const userMoveIndex = userColor === 'w' ? (moveNum - 1) : (moveNum - 1);
+    if (userMoveIndex >= maxBookDepth) return null;
+    if (!_currentOpeningLine) {
+      _currentOpeningLine = selectOpeningLine(userColor, null);
+      if (_currentOpeningLine) {
+        addLog('Acilis: ' + _currentOpeningLine.name);
+      }
+    }
+    if (!_currentOpeningLine) return null;
+    const bookMoves = _currentOpeningLine.moves;
+    if (userMoveIndex < bookMoves.length) {
+      return bookMoves[userMoveIndex];
+    }
+    return null;
+  }
+
+  function pickHumanMove(pvLines, fen) {
+    if (!pvLines || pvLines.length === 0) return null;
+    if (pvLines.length === 1) return { uci: pvLines[0].uci, reason: 'tek hamle' };
+    var activeColor = fen ? (fen.split(' ')[1] || 'w') : 'w';
+    function relCp(line) {
+      if (line.mate != null) return line.mate > 0 ? 99999 : -99999;
+      var cp = line.cp != null ? line.cp : 0;
+      return activeColor === 'w' ? cp : -cp;
+    }
+    var bestCp = relCp(pvLines[0]);
+    var candidates = pvLines.map(function (line, i) {
+      var diff = bestCp - relCp(line);
+      var weight;
+      if      (diff <= 0)   weight = 1.00;
+      else if (diff <= 15)  weight = 0.85;
+      else if (diff <= 40)  weight = 0.38;
+      else if (diff <= 80)  weight = 0.10;
+      else                  weight = 0.02;
+      return { line: line, weight: weight, diff: diff, rank: i };
+    });
+    var totalW = candidates.reduce(function (s, c) { return s + c.weight; }, 0);
+    var r = Math.random() * totalW;
+    var chosen = candidates[0];
+    for (var ci = 0; ci < candidates.length; ci++) {
+      r -= candidates[ci].weight;
+      if (r <= 0) { chosen = candidates[ci]; break; }
+    }
+    var labels = ['en iyi', 'esit', 'alternatif', 'farkli yaklasim'];
+    return {
+      uci: chosen.line.uci,
+      reason: labels[Math.min(chosen.rank, labels.length - 1)],
+      diff: Math.round(chosen.diff)
+    };
+  }
 
   function addLog(msg) {
     const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -354,8 +467,11 @@
     updateTurnLine();
 
     try {
+      _pvLines = [];
+      _pvDepth = 0;
       engine.postMessage('position fen ' + fen);
-      engine.postMessage('go depth 20 movetime 3000');
+      engine.postMessage('setoption name MultiPV value 3');
+      engine.postMessage('go depth 16 movetime 2500');
       isAnalyzing = true;
       lastEvaluatedColor = userColor;
     } catch (e) {
@@ -447,34 +563,83 @@
     try {
       engine = new Worker(STOCKFISH_URL);
       engine.onmessage = function (e) {
-        const msg = e.data;
+        var msg = e.data;
         if (msg === 'readyok') {
-          txt('poc-status', 'Hazır');
-          addLog('Motor hazır');
+          txt('poc-status', 'Hazir');
+          addLog('Motor hazir');
+          return;
+        }
+        if (typeof msg === 'string' && msg.includes('info depth')) {
+          var d    = msg.match(/depth (\d+)/);
+          var mpv  = msg.match(/multipv (\d+)/);
+          var cpM  = msg.match(/\bscore cp (-?\d+)/);
+          var mate = msg.match(/\bscore mate (-?\d+)/);
+          var pv   = msg.match(/ pv (\S+)/);
+          var depth = d ? parseInt(d[1], 10) : 0;
+          if (depth > 3) {
+            var s = 'D' + depth;
+            if (cpM)  s += ' ' + ((+cpM[1] > 0 ? '+' : '') + cpM[1]);
+            if (mate) s += ' Mate ' + Math.abs(mate[1]);
+            txt('poc-status', s);
+          }
+          var evalText = '';
+          if (mate) {
+            evalText = 'Mat ' + Math.abs(parseInt(mate[1], 10));
+          } else if (cpM) {
+            var v = parseInt(cpM[1], 10) / 100;
+            evalText = (v > 0 ? '+' : '') + v.toFixed(1);
+          }
+          if (evalText) txt('poc-eval', evalText);
+          if (pv && depth >= 6) {
+            var pvIdx = mpv ? (parseInt(mpv[1], 10) - 1) : 0;
+            var entry = {
+              uci:  pv[1],
+              cp:   cpM  ? parseInt(cpM[1], 10)  : null,
+              mate: mate ? parseInt(mate[1], 10) : null
+            };
+            if (depth >= _pvDepth || !_pvLines[pvIdx]) {
+              _pvLines[pvIdx] = entry;
+              if (pvIdx === 0) _pvDepth = depth;
+            }
+          }
           return;
         }
         if (typeof msg === 'string' && msg.startsWith('bestmove')) {
           isAnalyzing = false;
           if (queuedFEN) {
-            const nextFEN = queuedFEN;
+            var nextFEN = queuedFEN;
             queuedFEN = null;
             analyzeFen(nextFEN);
             return;
           }
-          const activeColor = lastSentFEN ? getActiveColor(lastSentFEN) : 'w';
-          const userColor = getUserColor();
-          const isOpponentTurn = activeColor !== userColor;
-          const toggleOpponent = document.getElementById('poc-toggle-opponent');
-          const allowOpponent = toggleOpponent ? toggleOpponent.checked : false;
+          var activeColor = lastSentFEN ? getActiveColor(lastSentFEN) : 'w';
+          var userColor = getUserColor();
+          var isOpponentTurn = activeColor !== userColor;
+          var toggleOpponent = document.getElementById('poc-toggle-opponent');
+          var allowOpponent = toggleOpponent ? toggleOpponent.checked : false;
           if (isOpponentTurn && !allowOpponent) {
             clearOverlay();
             txt('poc-move', '—');
             return;
           }
-          const bm = msg.split(' ')[1];
+          var rawBest = msg.split(' ')[1];
+          if (rawBest && rawBest !== '(none)' && _pvLines.length === 0) {
+            _pvLines = [{ uci: rawBest, cp: 0, mate: null }];
+          }
+          var bookMove = getOpeningMove(lastSentFEN, userColor);
+          var bm;
+          var reasonLabel;
+          if (bookMove) {
+            bm = bookMove;
+            reasonLabel = 'kitaplik';
+          } else {
+            var pick = pickHumanMove(_pvLines, lastSentFEN);
+            bm = pick ? pick.uci : rawBest;
+            reasonLabel = pick ? pick.reason : 'en iyi';
+          }
           if (bm && bm !== '(none)') {
             txt('poc-move', bm);
-            addLog('Öneri: ' + bm);
+            addLog('Oneri: ' + bm + ' [' + reasonLabel + ']');
             lastBestMoveUCI = bm;
             showSuggestion(bm);
           } else {
@@ -482,20 +647,8 @@
             txt('poc-move', '—');
           }
           lastCompletedFEN = lastSentFEN;
-          txt('poc-status', 'Hazır');
+          txt('poc-status', 'Hazir');
           updateTurnLine();
-        }
-        if (typeof msg === 'string' && msg.includes('info depth')) {
-          const cp = msg.match(/cp (-?\d+)/);
-          const mate = msg.match(/mate (-?\d+)/);
-          let evalText = '';
-          if (mate) {
-            evalText = 'Mat ' + Math.abs(parseInt(mate[1], 10));
-          } else if (cp) {
-            const v = parseInt(cp[1], 10) / 100;
-            evalText = (v > 0 ? '+' : '') + v.toFixed(1);
-          }
-          if (evalText) txt('poc-eval', evalText);
         }
       };
       engine.onerror = function () {
@@ -527,12 +680,15 @@
     if (gameLive !== lastGameLive) {
       lastGameLive = gameLive;
       if (lastGameLive) {
-        addLog('Oyun başladı');
+        _currentOpeningLine = null;
+        _lastGameId++;
+        addLog('Oyun basladi');
         txt('poc-status', 'Oyun aktif');
         lastCompletedFEN = null;
       } else {
         clearOverlay();
-        txt('poc-status', 'Oyun bekleniyor…');
+        _currentOpeningLine = null;
+        txt('poc-status', 'Oyun bekleniyor...');
         txt('poc-move', '—');
         addLog('Oyun bekleniyor');
       }

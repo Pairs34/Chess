@@ -30,10 +30,84 @@
   let lastGameLive = false;
   let lastInjectActiveColor = null;
 
-  // ── İnsancıl hamle seçimi için durum ──────────────────────────────────────
-  // MultiPV sonuçlarını biriktir: { uci, cp, rank }
-  let _pvLines = [];      // mevcut analiz turundaki top-N hamleleri
-  let _pvDepth = 0;       // en son gelen info depth değeri
+  let _pvLines = [];
+  let _pvDepth = 0;
+  let _currentOpeningLine = null;
+  let _lastGameId = 0;
+
+  const OPENING_BOOK = {
+    w: [
+      { name: 'Sicilian Invite',     moves: ['e2e4'] },
+      { name: 'Ruy Lopez Invite',    moves: ['e2e4'] },
+      { name: 'Italian Invite',      moves: ['e2e4'] },
+      { name: 'Queens Gambit',       moves: ['d2d4', 'c2c4'] },
+      { name: 'London System',       moves: ['d2d4', 'c1f4'] },
+      { name: 'Catalan',             moves: ['d2d4', 'c2c4', 'g2g3', 'f1g2'] },
+      { name: 'English Opening',     moves: ['c2c4'] },
+      { name: 'Reti Opening',        moves: ['g1f3', 'g2g3', 'f1g2'] },
+      { name: 'Kings Indian Attack', moves: ['g1f3', 'g2g3', 'f1g2', 'e1g1', 'e2e4'] },
+      { name: 'Vienna Game',         moves: ['e2e4', 'b1c3'] },
+      { name: 'Scotch Game',         moves: ['e2e4', 'd2d4'] },
+      { name: 'Bird Opening',        moves: ['f2f4'] }
+    ],
+    b: [
+      { name: 'Sicilian Defense',     against: 'e2e4', moves: ['e7e5'] },
+      { name: 'Sicilian Najdorf',     against: 'e2e4', moves: ['c7c5', 'd7d6', 'a7a6'] },
+      { name: 'Sicilian Dragon',      against: 'e2e4', moves: ['c7c5', 'd7d6', 'g8f6', 'g7g6'] },
+      { name: 'French Defense',       against: 'e2e4', moves: ['e7e6', 'd7d5'] },
+      { name: 'Caro-Kann',            against: 'e2e4', moves: ['c7c6', 'd7d5'] },
+      { name: 'Kings Indian',         against: 'd2d4', moves: ['g8f6', 'g7g6', 'f8g7', 'e8g8', 'd7d6'] },
+      { name: 'Queens Gambit Declined', against: 'd2d4', moves: ['d7d5', 'e7e6'] },
+      { name: 'Slav Defense',         against: 'd2d4', moves: ['d7d5', 'c7c6'] },
+      { name: 'Nimzo-Indian',         against: 'd2d4', moves: ['g8f6', 'e7e6', 'f8b4'] },
+      { name: 'Grunfeld Defense',     against: 'd2d4', moves: ['g8f6', 'g7g6', 'd7d5'] },
+      { name: 'Dutch Defense',        against: 'd2d4', moves: ['f7f5'] },
+      { name: 'Pirc Defense',         against: 'e2e4', moves: ['d7d6', 'g8f6', 'g7g6'] }
+    ]
+  };
+
+  function getMoveNumber(fen) {
+    if (!fen) return 1;
+    const parts = fen.split(' ');
+    const fullmove = parseInt(parts[5], 10);
+    return isNaN(fullmove) ? 1 : fullmove;
+  }
+
+  function selectOpeningLine(color, opponentFirstMove) {
+    const lines = OPENING_BOOK[color];
+    if (!lines || lines.length === 0) return null;
+    let candidates;
+    if (color === 'b' && opponentFirstMove) {
+      candidates = lines.filter(function (l) {
+        return !l.against || l.against === opponentFirstMove;
+      });
+      if (candidates.length === 0) candidates = lines;
+    } else {
+      candidates = lines;
+    }
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  function getOpeningMove(fen, userColor) {
+    const moveNum = getMoveNumber(fen);
+    const activeColor = fen ? (fen.split(' ')[1] || 'w') : 'w';
+    if (activeColor !== userColor) return null;
+    const maxBookDepth = 5;
+    const userMoveIndex = userColor === 'w' ? (moveNum - 1) : (moveNum - 1);
+    if (userMoveIndex >= maxBookDepth) return null;
+    if (!_currentOpeningLine) {
+      _currentOpeningLine = selectOpeningLine(userColor, null);
+      if (_currentOpeningLine) {
+        addLog('Acilis: ' + _currentOpeningLine.name);
+      }
+    }
+    if (!_currentOpeningLine) return null;
+    const bookMoves = _currentOpeningLine.moves;
+    if (userMoveIndex < bookMoves.length) {
+      return bookMoves[userMoveIndex];
+    }
+    return null;
+  }
 
   function addLog(msg) {
     const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -119,34 +193,27 @@
     } catch (e) { return 60; }
   }
 
-  // ── İnsancıl gecikme hesabı ───────────────────────────────────────────────
   function humanDelay(fen) {
+    const moveNum = getMoveNumber(fen);
+    if (moveNum <= 2) return 0;
+
     const range      = getDelayRangeSec();
-    const complexity = estimateComplexity(fen);  // 0.1 – 0.95
+    const complexity = estimateComplexity(fen);
     const timeSec    = getRemainingTimeSec();
-    const mid        = (range.min + range.max) / 2;  // panel'deki "normal" bekleme
 
-    // Karmaşıklığa göre çarpan:
-    //   0.10 (çok basit)  → ×0.30
-    //   0.50 (orta)       → ×1.00
-    //   0.95 (çok karmaşık) → ×1.80
-    const multiplier = 0.30 + (complexity / 0.95) * 1.50;
-    const base = mid * multiplier;
+    const ratio = complexity / 0.95;
+    let delay = range.min + (range.max - range.min) * ratio;
 
-    // ±%18 gaussian jitter (doğal görünsün)
-    const jitter = base * 0.18 * (Math.random() + Math.random() - 1);
-    let delay = base + jitter;
+    const jitter = delay * 0.15 * (Math.random() + Math.random() - 1);
+    delay += jitter;
 
-    // Panel alt sınırının altına düşme (örn: 2sn min ayarlıysa 0.6sn oynamamalı)
-    delay = Math.max(range.min * 0.30, delay);
+    delay = Math.max(range.min, delay);
 
-    // Zaman baskısı — sert üst limitler
     if      (timeSec <  8)  delay = Math.min(delay, 1.0);
     else if (timeSec < 15)  delay = Math.min(delay, 2.0);
     else if (timeSec < 30)  delay = Math.min(delay, 4.0);
     else if (timeSec < 60)  delay = Math.min(delay, range.max * 0.70);
 
-    // Panel max'ının %110'unu asla geçme
     delay = Math.min(delay, range.max * 1.10);
 
     return Math.round(delay * 1000);
@@ -1222,10 +1289,21 @@
     const gen = autoplayGen;
     scheduledAutoplayUci = normalized;
 
-    // delayMs dışarıdan gelmiyorsa panel aralığına bak (fallback)
-    if (!delayMs || delayMs <= 0) {
+    if (typeof delayMs !== 'number' || delayMs < 0) {
       const range = getDelayRangeSec();
       delayMs = Math.round((range.min + Math.random() * (range.max - range.min)) * 1000);
+    }
+
+    if (delayMs === 0) {
+      addLog('Aninda oynaniyor');
+      scheduledAutoplayUci = null;
+      if (isUsersTurn(lastSentFEN)) {
+        playMoveUci(normalized);
+        clearOverlay();
+        txt('auto-status', 'Hamle gonderiliyor...');
+        lastBestMoveUCI = null;
+      }
+      return;
     }
 
     autoplayDeadline = Date.now() + delayMs;
@@ -1253,7 +1331,7 @@
             const played = playMoveUci(moveUci);
             if (played) {
               clearOverlay();
-              txt('auto-status', 'Hamle gönderiliyor...');
+              txt('auto-status', 'Hamle gonderiliyor...');
               lastBestMoveUCI = null;
             }
             return;
@@ -1262,8 +1340,8 @@
             attemptPlay(tries + 1);
             return;
           }
-          addLog('Sıra değişti, otomatik iptal');
-          txt('auto-status', 'Sıra rakipte');
+          addLog('Sira degisti, otomatik iptal');
+          txt('auto-status', 'Sira rakipte');
         }, 100);
       }
       attemptPlay(0);
@@ -1396,7 +1474,6 @@
           return;
         }
 
-        // ── bestmove: analiz bitti, insancıl seçim yap ──────────────────
         if (typeof msg === 'string' && msg.startsWith('bestmove')) {
           isAnalyzing = false;
 
@@ -1418,21 +1495,29 @@
             return;
           }
 
-          // Stockfish'in bestmove'unu da listeye ekle (fallback: pvLines boşsa)
           const rawBest = msg.split(' ')[1];
           if (rawBest && rawBest !== '(none)' && _pvLines.length === 0) {
             _pvLines = [{ uci: rawBest, cp: 0, mate: null }];
           }
 
-          // İnsancıl seçim
-          const pick = pickHumanMove(_pvLines, lastSentFEN);
-          let bm = pick ? pick.uci : rawBest;
+          const bookMove = getOpeningMove(lastSentFEN, userColor);
+          let bm;
+          let reasonLabel;
+          if (bookMove) {
+            bm = bookMove;
+            reasonLabel = 'kitaplik';
+          } else {
+            const pick = pickHumanMove(_pvLines, lastSentFEN);
+            bm = pick ? pick.uci : rawBest;
+            reasonLabel = pick ? pick.reason : 'en iyi';
+          }
+
           if (!bm || bm === '(none)') {
             clearOverlay();
-            txt('auto-move', 'Öneri: -');
+            txt('auto-move', 'Oneri: -');
             addLog('Hamle yok');
             lastCompletedFEN = lastSentFEN;
-            txt('auto-status', '✓ Hazır');
+            txt('auto-status', '✓ Hazir');
             return;
           }
 
@@ -1440,22 +1525,20 @@
           const sameMove = bm === lastBestMoveUCI && lastSentFEN === lastCompletedFEN;
 
           if (!sameMove) {
-            const reasonLabel = pick ? pick.reason : 'en iyi';
-            const diffLabel   = (pick && pick.diff > 0) ? (' -' + pick.diff + 'cp') : '';
-            txt('auto-move', 'Öneri: ' + formatMoveLabel(bm, lastSentFEN));
-            addLog('Öneri: ' + bm + ' [' + reasonLabel + diffLabel + ']' +
+            const diffLabel = (!bookMove && reasonLabel !== 'en iyi') ? '' : '';
+            txt('auto-move', 'Oneri: ' + formatMoveLabel(bm, lastSentFEN));
+            addLog('Oneri: ' + bm + ' [' + reasonLabel + ']' +
               (isPromotionMove(bm, lastSentFEN) ? ' (' + PROMO_LABEL[getPreferredPromotion()] + ')' : ''));
             showSuggestion(bm);
           }
 
           lastBestMoveUCI = bm;
           if (!isOpponentTurn && isUsersTurn(lastSentFEN)) {
-            // İnsancıl gecikme: pozisyon karmaşıklığı + kalan süre
             scheduleAutoplay(bm, humanDelay(lastSentFEN));
           }
 
           lastCompletedFEN = lastSentFEN;
-          txt('auto-status', '✓ Hazır');
+          txt('auto-status', '✓ Hazir');
           txt('auto-debug', 'Yeni hamle bekleniyor...');
         }
       };
@@ -1489,15 +1572,18 @@
     if (gameLive !== lastGameLive) {
       lastGameLive = gameLive;
       if (lastGameLive) {
-        addLog('Oyun başladı, analiz aktif');
-        txt('auto-status', 'Oyun başladı');
+        _currentOpeningLine = null;
+        _lastGameId++;
+        addLog('Oyun basladi, analiz aktif');
+        txt('auto-status', 'Oyun basladi');
         lastCompletedFEN = null;
       } else {
         cancelAutoplay();
         clearOverlay();
-        txt('auto-status', 'Oyun başlangıcı bekleniyor...');
-        txt('auto-move', 'Oyun henüz başlamadı');
-        addLog('Oyun başlangıcı bekleniyor');
+        _currentOpeningLine = null;
+        txt('auto-status', 'Oyun baslangici bekleniyor...');
+        txt('auto-move', 'Oyun henuz baslamadi');
+        addLog('Oyun baslangici bekleniyor');
       }
     }
 
