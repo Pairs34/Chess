@@ -209,7 +209,7 @@
   }
 
   function humanDelay(fen) {
-    if (_userMoveCount <= 1) return 500;
+    if (_userMoveCount <= 1 && !isGameInProgress()) return 500;
 
     const range      = getDelayRangeSec();
     const complexity = estimateComplexity(fen);
