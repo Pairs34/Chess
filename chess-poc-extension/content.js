@@ -28,7 +28,9 @@
   let _pvLines = [];
   let _pvDepth = 0;
   let _currentOpeningLine = null;
+  let _openingSelectedForColor = null;
   let _lastGameId = 0;
+  let _userMoveCount = 0;
 
   const OPENING_BOOK = {
     w: [
@@ -84,22 +86,25 @@
   }
 
   function getOpeningMove(fen, userColor) {
-    const moveNum = getMoveNumber(fen);
     const activeColor = fen ? (fen.split(' ')[1] || 'w') : 'w';
     if (activeColor !== userColor) return null;
     const maxBookDepth = 5;
-    const userMoveIndex = userColor === 'w' ? (moveNum - 1) : (moveNum - 1);
-    if (userMoveIndex >= maxBookDepth) return null;
+    if (_userMoveCount >= maxBookDepth) return null;
+    if (_currentOpeningLine && _openingSelectedForColor !== userColor) {
+      _currentOpeningLine = null;
+      _openingSelectedForColor = null;
+    }
     if (!_currentOpeningLine) {
       _currentOpeningLine = selectOpeningLine(userColor, null);
+      _openingSelectedForColor = userColor;
       if (_currentOpeningLine) {
         addLog('Acilis: ' + _currentOpeningLine.name);
       }
     }
     if (!_currentOpeningLine) return null;
     const bookMoves = _currentOpeningLine.moves;
-    if (userMoveIndex < bookMoves.length) {
-      return bookMoves[userMoveIndex];
+    if (_userMoveCount < bookMoves.length) {
+      return bookMoves[_userMoveCount];
     }
     return null;
   }
@@ -638,8 +643,9 @@
             reasonLabel = pick ? pick.reason : 'en iyi';
           }
           if (bm && bm !== '(none)') {
+            _userMoveCount++;
             txt('poc-move', bm);
-            addLog('Oneri: ' + bm + ' [' + reasonLabel + ']');
+            addLog('Oneri: ' + bm + ' [' + reasonLabel + '] [hamle #' + _userMoveCount + ']');
             lastBestMoveUCI = bm;
             showSuggestion(bm);
           } else {
@@ -681,6 +687,8 @@
       lastGameLive = gameLive;
       if (lastGameLive) {
         _currentOpeningLine = null;
+        _openingSelectedForColor = null;
+        _userMoveCount = 0;
         _lastGameId++;
         addLog('Oyun basladi');
         txt('poc-status', 'Oyun aktif');
@@ -688,6 +696,8 @@
       } else {
         clearOverlay();
         _currentOpeningLine = null;
+        _openingSelectedForColor = null;
+        _userMoveCount = 0;
         txt('poc-status', 'Oyun bekleniyor...');
         txt('poc-move', '—');
         addLog('Oyun bekleniyor');

@@ -35,6 +35,7 @@
   let _currentOpeningLine = null;
   let _openingSelectedForColor = null;
   let _lastGameId = 0;
+  let _userMoveCount = 0;
 
   const OPENING_BOOK = {
     w: [
@@ -90,12 +91,10 @@
   }
 
   function getOpeningMove(fen, userColor) {
-    const moveNum = getMoveNumber(fen);
     const activeColor = fen ? (fen.split(' ')[1] || 'w') : 'w';
     if (activeColor !== userColor) return null;
     const maxBookDepth = 5;
-    const userMoveIndex = moveNum - 1;
-    if (userMoveIndex >= maxBookDepth) return null;
+    if (_userMoveCount >= maxBookDepth) return null;
     if (_currentOpeningLine && _openingSelectedForColor !== userColor) {
       _currentOpeningLine = null;
       _openingSelectedForColor = null;
@@ -109,8 +108,8 @@
     }
     if (!_currentOpeningLine) return null;
     const bookMoves = _currentOpeningLine.moves;
-    if (userMoveIndex < bookMoves.length) {
-      return bookMoves[userMoveIndex];
+    if (_userMoveCount < bookMoves.length) {
+      return bookMoves[_userMoveCount];
     }
     return null;
   }
@@ -200,8 +199,7 @@
   }
 
   function humanDelay(fen) {
-    const moveNum = getMoveNumber(fen);
-    if (moveNum <= 2) return 500;
+    if (_userMoveCount <= 1) return 500;
 
     const range      = getDelayRangeSec();
     const complexity = estimateComplexity(fen);
@@ -1163,7 +1161,8 @@
       const to = normalized.substring(2, 4);
       const accepted = isMoveAccepted(fenBefore, from, to);
       if (accepted) {
-        addLog('Hamle onaylandı (' + method + '): ' + normalized);
+        _userMoveCount++;
+        addLog('Hamle onaylandi (' + method + '): ' + normalized + ' [hamle #' + _userMoveCount + ']');
         cancelAutoplay();
         lastBestMoveUCI = null;
         lastCompletedFEN = lastSentFEN || fenBefore;
@@ -1587,6 +1586,7 @@
       if (lastGameLive) {
         _currentOpeningLine = null;
         _openingSelectedForColor = null;
+        _userMoveCount = 0;
         _lastGameId++;
         addLog('Oyun basladi, yon bekleniyor...');
         txt('auto-status', 'Oyun basladi');
@@ -1596,6 +1596,7 @@
         clearOverlay();
         _currentOpeningLine = null;
         _openingSelectedForColor = null;
+        _userMoveCount = 0;
         txt('auto-status', 'Oyun baslangici bekleniyor...');
         txt('auto-move', 'Oyun henuz baslamadi');
         addLog('Oyun baslangici bekleniyor');
