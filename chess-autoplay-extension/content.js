@@ -106,6 +106,11 @@
     const maxBookDepth = 5;
     if (_userMoveCount >= maxBookDepth) return null;
     if (_bookDisabled) return null;
+    if (_userMoveCount === 0 && !_currentOpeningLine && isGameInProgress()) {
+      _bookDisabled = true;
+      addLog('Oyun ortasinda, book kapali');
+      return null;
+    }
     if (_currentOpeningLine && _openingSelectedForColor !== userColor) {
       _currentOpeningLine = null;
       _openingSelectedForColor = null;
@@ -1598,9 +1603,9 @@
         _currentOpeningLine = null;
         _openingSelectedForColor = null;
         _userMoveCount = 0;
-        _bookDisabled = isGameInProgress();
+        _bookDisabled = false;
         _lastGameId++;
-        addLog('Oyun basladi, yon bekleniyor...' + (_bookDisabled ? ' (ortada, book kapali)' : ''));
+        addLog('Oyun basladi, yon bekleniyor...');
         txt('auto-status', 'Oyun basladi');
         lastCompletedFEN = null;
       } else {
