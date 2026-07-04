@@ -85,14 +85,13 @@
     return candidates[Math.floor(Math.random() * candidates.length)];
   }
 
-  function countPieces(fen) {
-    if (!fen) return 0;
-    var board = fen.split(' ')[0];
-    var count = 0;
-    for (var i = 0; i < board.length; i++) {
-      if (/[rnbqkpRNBQKP]/.test(board[i])) count++;
-    }
-    return count;
+  function isGameInProgress() {
+    try {
+      var moves = document.querySelectorAll(
+        '.move-list .node-highlight-content, .move-list-item, .move-node, [data-ply], .vertical-move-list .node, .move-text-component'
+      );
+      return moves.length > 0;
+    } catch (e) { return false; }
   }
 
   function getOpeningMove(fen, userColor) {
@@ -100,7 +99,7 @@
     if (activeColor !== userColor) return null;
     const maxBookDepth = 5;
     if (_userMoveCount >= maxBookDepth) return null;
-    if (_userMoveCount === 0 && countPieces(fen) < 30) return null;
+    if (_userMoveCount === 0 && isGameInProgress()) return null;
     if (_currentOpeningLine && _openingSelectedForColor !== userColor) {
       _currentOpeningLine = null;
       _openingSelectedForColor = null;
