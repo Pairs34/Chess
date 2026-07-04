@@ -100,17 +100,34 @@
     } catch (e) { return false; }
   }
 
+  function getPieceAtSquare(fen, square) {
+    if (!fen || !square || square.length < 2) return null;
+    var board = fen.split(' ')[0];
+    var file = square.charCodeAt(0) - 97;
+    var rank = parseInt(square[1], 10) - 1;
+    if (file < 0 || file > 7 || rank < 0 || rank > 7) return null;
+    var rows = board.split('/');
+    var row = rows[7 - rank];
+    if (!row) return null;
+    var col = 0;
+    for (var i = 0; i < row.length; i++) {
+      var ch = row[i];
+      if (/\d/.test(ch)) {
+        col += parseInt(ch, 10);
+      } else {
+        if (col === file) return ch;
+        col++;
+      }
+    }
+    return null;
+  }
+
   function getOpeningMove(fen, userColor) {
     const activeColor = fen ? (fen.split(' ')[1] || 'w') : 'w';
     if (activeColor !== userColor) return null;
     const maxBookDepth = 5;
     if (_userMoveCount >= maxBookDepth) return null;
     if (_bookDisabled) return null;
-    if (_userMoveCount === 0 && !_currentOpeningLine && isGameInProgress()) {
-      _bookDisabled = true;
-      addLog('Oyun ortasinda, book kapali');
-      return null;
-    }
     if (_currentOpeningLine && _openingSelectedForColor !== userColor) {
       _currentOpeningLine = null;
       _openingSelectedForColor = null;
@@ -125,7 +142,15 @@
     if (!_currentOpeningLine) return null;
     const bookMoves = _currentOpeningLine.moves;
     if (_userMoveCount < bookMoves.length) {
-      return bookMoves[_userMoveCount];
+      var move = bookMoves[_userMoveCount];
+      var fromSquare = move.substring(0, 2);
+      var piece = getPieceAtSquare(fen, fromSquare);
+      if (!piece) {
+        _bookDisabled = true;
+        addLog('Book hamlesi gecersiz (' + move + ', ' + fromSquare + ' bos), Stockfish devrede');
+        return null;
+      }
+      return move;
     }
     return null;
   }
