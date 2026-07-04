@@ -195,7 +195,7 @@
 
   function humanDelay(fen) {
     const moveNum = getMoveNumber(fen);
-    if (moveNum <= 2) return 0;
+    if (moveNum <= 2) return 500;
 
     const range      = getDelayRangeSec();
     const complexity = estimateComplexity(fen);
@@ -1294,15 +1294,22 @@
       delayMs = Math.round((range.min + Math.random() * (range.max - range.min)) * 1000);
     }
 
-    if (delayMs === 0) {
-      addLog('Aninda oynaniyor');
-      scheduledAutoplayUci = null;
-      if (isUsersTurn(lastSentFEN)) {
-        playMoveUci(normalized);
-        clearOverlay();
-        txt('auto-status', 'Hamle gonderiliyor...');
-        lastBestMoveUCI = null;
-      }
+    if (delayMs <= 500) {
+      addLog('Hizli hamle (' + delayMs + 'ms)');
+      const fastGen = gen;
+      autoplayTimer = setTimeout(function () {
+        if (fastGen !== autoplayGen) return;
+        scheduledAutoplayUci = null;
+        clearAutoplayTimersOnly();
+        if (isUsersTurn(lastSentFEN) && getActiveColor(lastSentFEN) === getUserColor()) {
+          playMoveUci(normalized);
+          clearOverlay();
+          txt('auto-status', 'Hamle gonderiliyor...');
+          lastBestMoveUCI = null;
+        } else {
+          addLog('Yon degisti, hamle iptal edildi');
+        }
+      }, delayMs);
       return;
     }
 
