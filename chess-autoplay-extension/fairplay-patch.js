@@ -26,6 +26,23 @@
     }
   }
 
+  // toString override — patched constructor/getter'lar "[native code]" döndürür
+  const _nativeToString = Function.prototype.toString;
+  const _toStringTargets = new WeakSet();
+
+  try {
+    Object.defineProperty(Function.prototype, 'toString', {
+      configurable: true,
+      writable: true,
+      value: function toString() {
+        if (_toStringTargets.has(this)) return 'function ' + (this.name || '') + '() { [native code] }';
+        return _nativeToString.call(this);
+      }
+    });
+    // toString'in kendisi de native görünsün
+    _toStringTargets.add(Function.prototype.toString);
+  } catch (e1) {}
+
   function patchEventCtor(name) {
     const Orig = window[name];
     if (!Orig || Orig.__cfxPatched) return;
@@ -45,6 +62,8 @@
     }
     Patched.prototype = Orig.prototype;
     Patched.__cfxPatched = true;
+    // Patched constructor native görünsün
+    try { _toStringTargets.add(Patched); } catch (e) {}
     window[name] = Patched;
   }
 
@@ -54,10 +73,14 @@
   try {
     const desc = Object.getOwnPropertyDescriptor(Event.prototype, 'isTrusted');
     if (desc && desc.configurable) {
+      const nativeGetter = desc.get;
+      function trustedGetter() { return true; }
+      // getter native görünsün
+      try { _toStringTargets.add(trustedGetter); } catch (e) {}
       Object.defineProperty(Event.prototype, 'isTrusted', {
         configurable: true,
         enumerable: desc.enumerable,
-        get: function () { return true; }
+        get: trustedGetter
       });
     }
   } catch (e2) {}

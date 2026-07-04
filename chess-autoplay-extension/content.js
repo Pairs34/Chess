@@ -30,6 +30,11 @@
   let lastGameLive = false;
   let lastInjectActiveColor = null;
 
+  // ── İnsancıl hamle seçimi için durum ──────────────────────────────────────
+  // MultiPV sonuçlarını biriktir: { uci, cp, rank }
+  let _pvLines = [];      // mevcut analiz turundaki top-N hamleleri
+  let _pvDepth = 0;       // en son gelen info depth değeri
+
   function addLog(msg) {
     const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     logs.push({ time: time, msg: msg });
@@ -64,6 +69,130 @@
     if (isNaN(max) || max < 1) max = 30;
     if (max < min) max = min;
     return { min, max };
+  }
+
+  // ── Pozisyon karmaşıklığı tahmini ────────────────────────────────────────
+  function estimateComplexity(fen) {
+    if (!fen) return 0.5;
+    const board = fen.split(' ')[0];
+    let pieces = 0, pawns = 0;
+    for (const c of board) {
+      if (/[rnbqkpRNBQKP]/.test(c)) pieces++;
+      if (c === 'p' || c === 'P') pawns++;
+    }
+
+    // Taş sayısına göre oyun fazı:
+    //   32 taş → açılış      → basit (0.10-0.25)
+    //   20-28  → orta oyun   → karmaşık (0.55-0.90)
+    //   6-16   → endgame     → orta (0.25-0.55)
+    //   <6     → basit endgame → (0.10-0.20)
+    let base;
+    if      (pieces >= 28) base = 0.15;   // açılış
+    else if (pieces >= 22) base = 0.30 + (28 - pieces) / 6 * 0.55;  // açılış→orta geçiş
+    else if (pieces >= 14) base = 0.80 + (pieces - 14) / 8 * 0.10;  // yoğun orta oyun
+    else if (pieces >=  8) base = 0.40 + (pieces - 8) / 6 * 0.35;   // endgame
+    else                    base = 0.15 + pieces / 8 * 0.25;          // basit endgame
+
+    // Piyon yapısı: piyonlar azaldıkça pozisyon daha "açık" ve taktiksel
+    const pawnRatio  = pawns / Math.max(pieces, 1);
+    const openBonus  = (1 - pawnRatio) * 0.15;   // açık → +0.15 karmaşıklık
+
+    const complexity = Math.max(0.10, Math.min(0.95, base + openBonus));
+    return complexity;
+  }
+
+  // Kalan süreyi chess.com clock elementinden oku (saniye)
+  function getRemainingTimeSec() {
+    try {
+      const userColor = getUserColor();
+      // Oyuncu her zaman ekranın altında — clock-bottom veya player-bottom
+      const selBottom = '.clock-bottom .clock-time-monospace, [class*="clock-bottom"] .clock-time-monospace';
+      const selTop    = '.clock-top .clock-time-monospace, [class*="clock-top"] .clock-time-monospace';
+      const sel = (userColor === 'b') ? selBottom : selTop;
+      const el = document.querySelector(sel) || document.querySelector('.clock-time-monospace');
+      if (!el) return 60;
+      const text = el.textContent.replace(/\s/g, '');
+      const m = text.match(/(\d+):(\d+)/);
+      if (m) return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      const s = parseFloat(text);
+      return isNaN(s) ? 60 : s;
+    } catch (e) { return 60; }
+  }
+
+  // ── İnsancıl gecikme hesabı ───────────────────────────────────────────────
+  function humanDelay(fen) {
+    const range      = getDelayRangeSec();
+    const complexity = estimateComplexity(fen);  // 0.1 – 0.95
+    const timeSec    = getRemainingTimeSec();
+    const mid        = (range.min + range.max) / 2;  // panel'deki "normal" bekleme
+
+    // Karmaşıklığa göre çarpan:
+    //   0.10 (çok basit)  → ×0.30
+    //   0.50 (orta)       → ×1.00
+    //   0.95 (çok karmaşık) → ×1.80
+    const multiplier = 0.30 + (complexity / 0.95) * 1.50;
+    const base = mid * multiplier;
+
+    // ±%18 gaussian jitter (doğal görünsün)
+    const jitter = base * 0.18 * (Math.random() + Math.random() - 1);
+    let delay = base + jitter;
+
+    // Panel alt sınırının altına düşme (örn: 2sn min ayarlıysa 0.6sn oynamamalı)
+    delay = Math.max(range.min * 0.30, delay);
+
+    // Zaman baskısı — sert üst limitler
+    if      (timeSec <  8)  delay = Math.min(delay, 1.0);
+    else if (timeSec < 15)  delay = Math.min(delay, 2.0);
+    else if (timeSec < 30)  delay = Math.min(delay, 4.0);
+    else if (timeSec < 60)  delay = Math.min(delay, range.max * 0.70);
+
+    // Panel max'ının %110'unu asla geçme
+    delay = Math.min(delay, range.max * 1.10);
+
+    return Math.round(delay * 1000);
+  }
+
+  // ── İnsancıl hamle seçimi ─────────────────────────────────────────────────
+  // pvLines: [{ uci, cp, mate }] — index 0 en iyi hamle
+  function pickHumanMove(pvLines, fen) {
+    if (!pvLines || pvLines.length === 0) return null;
+    if (pvLines.length === 1) return { uci: pvLines[0].uci, reason: 'tek hamle' };
+
+    const activeColor = fen ? (fen.split(' ')[1] || 'w') : 'w';
+
+    function relCp(line) {
+      if (line.mate != null) return line.mate > 0 ? 99999 : -99999;
+      const cp = line.cp != null ? line.cp : 0;
+      return activeColor === 'w' ? cp : -cp;
+    }
+
+    const bestCp = relCp(pvLines[0]);
+
+    const candidates = pvLines.map((line, i) => {
+      const diff = bestCp - relCp(line); // pozitif = daha kötü hamle
+      let weight;
+      if      (diff <= 0)   weight = 1.00;  // eşit veya daha iyi
+      else if (diff <= 15)  weight = 0.85;  // neredeyse eşit
+      else if (diff <= 40)  weight = 0.38;  // hafif suboptimal
+      else if (diff <= 80)  weight = 0.10;  // belirgin hata
+      else                   weight = 0.02;  // büyük hata (çok nadir)
+      return { line, weight, diff, rank: i };
+    });
+
+    const totalW = candidates.reduce((s, c) => s + c.weight, 0);
+    let r = Math.random() * totalW;
+    let chosen = candidates[0];
+    for (const c of candidates) {
+      r -= c.weight;
+      if (r <= 0) { chosen = c; break; }
+    }
+
+    const labels = ['en iyi', 'eşdeğer', 'alternatif', 'farklı yaklaşım'];
+    return {
+      uci: chosen.line.uci,
+      reason: labels[Math.min(chosen.rank, labels.length - 1)],
+      diff: Math.round(chosen.diff)
+    };
   }
 
   const PROMO_CHARS = { q: true, r: true, b: true, n: true };
@@ -301,7 +430,7 @@
     const panel = document.createElement('div');
     panel.id = panelId;
     panel.className = 'chess-ui-panel';
-    panel.setAttribute('data-cfx', S.ns);
+    panel.setAttribute(S.panelAttr, '1');
     panel.innerHTML = ChessPanelUI.buildPanelHtml('auto', {
       showUserColor: true,
       settingsHtml: ChessPanelUI.buildAutoplaySettingsHtml()
@@ -509,8 +638,12 @@
     addLog('Analiz (' + activeColor.toUpperCase() + ', sen: ' + userColor.toUpperCase() + ')');
 
     try {
+      _pvLines = [];   // yeni analiz turu, eski satırları temizle
+      _pvDepth = 0;
       engine.postMessage('position fen ' + fen);
-      engine.postMessage('go depth 20 movetime 3000');
+      // MultiPV 3: top 3 hamleyi al; depth 16 yeterli ve daha hızlı
+      engine.postMessage('setoption name MultiPV value 3');
+      engine.postMessage('go depth 16 movetime 2500');
       isAnalyzing = true;
       lastEvaluatedColor = userColor;
     } catch (e) {
@@ -807,6 +940,17 @@
     }
   }
 
+  // Koordinat/timing jitter yardımcıları (content script tarafı)
+  function _jitter(range) {
+    return (Math.random() + Math.random() - 1) * range;
+  }
+  function _randInt(min, max) {
+    return Math.floor(Math.random() * (max - min + 1)) + min;
+  }
+  function _easeInOut(t) {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
   function playMoveByDrag(from, to) {
     const piece = getPieceElement(from);
     const board = getChessBoard();
@@ -814,24 +958,37 @@
     if (!piece || !board || !tp) return false;
 
     const fr = piece.getBoundingClientRect();
-    const sx = fr.left + fr.width / 2;
-    const sy = fr.top + fr.height / 2;
-    const tx = tp.x;
-    const ty = tp.y;
+    const sqW = tp.w;
+    const sqH = tp.h;
+
+    // Başlangıç: tam merkez değil, taşın iç bölgesinde rastgele nokta
+    const sx = fr.left + fr.width  * (0.3 + Math.random() * 0.4);
+    const sy = fr.top  + fr.height * (0.2 + Math.random() * 0.35);
+
+    // Hedef: kare merkezinden ±%18 sapma
+    const tx = tp.x + _jitter(sqW * 0.18);
+    const ty = tp.y + _jitter(sqH * 0.18);
+
+    const steps  = _randInt(10, 18);
+    const stepMs = _randInt(12, 24);
+    const arcH   = _jitter(sqH * 0.12);
 
     try {
       fireBoardPointer(board, 'pointerdown', sx, sy, 1);
-      fireBoardPointer(board, 'mousedown', sx, sy, 1);
-      const steps = 14;
+      fireBoardPointer(board, 'mousedown',   sx, sy, 1);
+
       for (let step = 1; step <= steps; step++) {
-        const t = step / steps;
-        const x = sx + (tx - sx) * t;
-        const y = sy + (ty - sy) * t;
+        const raw = step / steps;
+        const t   = _easeInOut(raw);
+        const x   = sx + (tx - sx) * t + _jitter(1.5);
+        const arc = arcH * Math.sin(Math.PI * raw);
+        const y   = sy + (ty - sy) * t + arc + _jitter(1.5);
         fireBoardPointer(board, 'pointermove', x, y, 1);
-        fireBoardPointer(board, 'mousemove', x, y, 1);
+        fireBoardPointer(board, 'mousemove',   x, y, 1);
       }
+
       fireBoardPointer(board, 'pointerup', tx, ty, 0);
-      fireBoardPointer(board, 'mouseup', tx, ty, 0);
+      fireBoardPointer(board, 'mouseup',   tx, ty, 0);
     } finally {
       releaseDragState();
     }
@@ -843,12 +1000,16 @@
     const tp = sqPos(to);
     const board = getChessBoard();
     if (!piece || !tp || !board) return false;
+
     const fr = piece.getBoundingClientRect();
-    const sx = fr.left + fr.width / 2;
-    const sy = fr.top + fr.height / 2;
+    const sx = fr.left + fr.width  * (0.3 + Math.random() * 0.4);
+    const sy = fr.top  + fr.height * (0.2 + Math.random() * 0.35);
+    const tx = tp.x + _jitter(tp.w * 0.18);
+    const ty = tp.y + _jitter(tp.h * 0.18);
+
     try {
       fireBoardPointer(board, 'pointerdown', sx, sy, 1);
-      fireBoardPointer(board, 'pointerup', tp.x, tp.y, 0);
+      fireBoardPointer(board, 'pointerup',   tx, ty, 0);
     } finally {
       releaseDragState();
     }
@@ -1049,7 +1210,7 @@
     return false;
   }
 
-  function scheduleAutoplay(uci) {
+  function scheduleAutoplay(uci, delayMs) {
     if (!getAutoplayEnabled()) return;
     if (!lastGameLive) return;
     if (!isUsersTurn(lastSentFEN)) return;
@@ -1060,8 +1221,13 @@
     cancelAutoplay();
     const gen = autoplayGen;
     scheduledAutoplayUci = normalized;
-    const range = getDelayRangeSec();
-    const delayMs = (range.min + Math.random() * (range.max - range.min)) * 1000;
+
+    // delayMs dışarıdan gelmiyorsa panel aralığına bak (fallback)
+    if (!delayMs || delayMs <= 0) {
+      const range = getDelayRangeSec();
+      delayMs = Math.round((range.min + Math.random() * (range.max - range.min)) * 1000);
+    }
+
     autoplayDeadline = Date.now() + delayMs;
     addLog('Otomatik hamle ' + Math.ceil(delayMs / 1000) + ' sn sonra');
 
@@ -1185,6 +1351,7 @@
     addLog('Stockfish yükleniyor...');
     try {
       engine = new Worker(STOCKFISH_URL);
+
       engine.onmessage = (e) => {
         const msg = e.data;
         if (msg === 'readyok') {
@@ -1192,54 +1359,104 @@
           addLog('Motor hazır');
           return;
         }
+
+        // ── info satırları: MultiPV çıktısını biriktir ──────────────────
+        if (typeof msg === 'string' && msg.includes('info depth')) {
+          const d    = msg.match(/depth (\d+)/);
+          const mpv  = msg.match(/multipv (\d+)/);
+          const cp   = msg.match(/\bscore cp (-?\d+)/);
+          const mate = msg.match(/\bscore mate (-?\d+)/);
+          const pv   = msg.match(/ pv (\S+)/);   // ilk hamle (pv'nin başı)
+
+          const depth = d ? parseInt(d[1], 10) : 0;
+
+          // depth göstergesi güncelle
+          if (depth > 3) {
+            let s = 'D' + depth;
+            if (cp)   s += ' ' + ((+cp[1] > 0 ? '+' : '') + cp[1]);
+            if (mate) s += ' Mate ' + Math.abs(mate[1]);
+            txt('auto-status', s);
+          }
+          if (pv) txt('auto-pv', 'PV: ' + pv[1]);
+
+          // MultiPV satırlarını biriktir (her depth'te güncelle)
+          if (pv && depth >= 6) {
+            const pvIdx = mpv ? (parseInt(mpv[1], 10) - 1) : 0;
+            const entry = {
+              uci:  pv[1],
+              cp:   cp   ? parseInt(cp[1], 10)   : null,
+              mate: mate ? parseInt(mate[1], 10) : null
+            };
+            // Aynı rank'a gelirse güncelle (daha derin analiz)
+            if (depth >= _pvDepth || !_pvLines[pvIdx]) {
+              _pvLines[pvIdx] = entry;
+              if (pvIdx === 0) _pvDepth = depth;
+            }
+          }
+          return;
+        }
+
+        // ── bestmove: analiz bitti, insancıl seçim yap ──────────────────
         if (typeof msg === 'string' && msg.startsWith('bestmove')) {
           isAnalyzing = false;
+
           if (queuedFEN) {
             const nextFEN = queuedFEN;
             queuedFEN = null;
             analyzeFen(nextFEN);
             return;
           }
+
           const activeColor = lastSentFEN ? getActiveColor(lastSentFEN) : 'w';
-          const userColor = getUserColor();
+          const userColor   = getUserColor();
           const isOpponentTurn = activeColor !== userColor;
           const toggleOpponent = document.getElementById('auto-toggle-opponent');
-          const allowOpponent = toggleOpponent ? toggleOpponent.checked : false;
+          const allowOpponent  = toggleOpponent ? toggleOpponent.checked : false;
+
           if (isOpponentTurn && !allowOpponent) {
             clearOverlay();
             return;
           }
-          let bm = msg.split(' ')[1];
-          if (bm && bm !== '(none)') {
-            bm = applyPromotionPreference(bm, lastSentFEN);
-            const sameMove = bm === lastBestMoveUCI && lastSentFEN === lastCompletedFEN;
-            if (!sameMove) {
-              txt('auto-move', 'Öneri: ' + formatMoveLabel(bm, lastSentFEN));
-              addLog('Öneri: ' + bm + (isPromotionMove(bm, lastSentFEN) ? ' (' + PROMO_LABEL[getPreferredPromotion()] + ')' : ''));
-              showSuggestion(bm);
-            }
-            lastBestMoveUCI = bm;
-            if (!isOpponentTurn && isUsersTurn(lastSentFEN)) scheduleAutoplay(bm);
-          } else {
+
+          // Stockfish'in bestmove'unu da listeye ekle (fallback: pvLines boşsa)
+          const rawBest = msg.split(' ')[1];
+          if (rawBest && rawBest !== '(none)' && _pvLines.length === 0) {
+            _pvLines = [{ uci: rawBest, cp: 0, mate: null }];
+          }
+
+          // İnsancıl seçim
+          const pick = pickHumanMove(_pvLines, lastSentFEN);
+          let bm = pick ? pick.uci : rawBest;
+          if (!bm || bm === '(none)') {
             clearOverlay();
             txt('auto-move', 'Öneri: -');
             addLog('Hamle yok');
+            lastCompletedFEN = lastSentFEN;
+            txt('auto-status', '✓ Hazır');
+            return;
           }
+
+          bm = applyPromotionPreference(bm, lastSentFEN);
+          const sameMove = bm === lastBestMoveUCI && lastSentFEN === lastCompletedFEN;
+
+          if (!sameMove) {
+            const reasonLabel = pick ? pick.reason : 'en iyi';
+            const diffLabel   = (pick && pick.diff > 0) ? (' -' + pick.diff + 'cp') : '';
+            txt('auto-move', 'Öneri: ' + formatMoveLabel(bm, lastSentFEN));
+            addLog('Öneri: ' + bm + ' [' + reasonLabel + diffLabel + ']' +
+              (isPromotionMove(bm, lastSentFEN) ? ' (' + PROMO_LABEL[getPreferredPromotion()] + ')' : ''));
+            showSuggestion(bm);
+          }
+
+          lastBestMoveUCI = bm;
+          if (!isOpponentTurn && isUsersTurn(lastSentFEN)) {
+            // İnsancıl gecikme: pozisyon karmaşıklığı + kalan süre
+            scheduleAutoplay(bm, humanDelay(lastSentFEN));
+          }
+
           lastCompletedFEN = lastSentFEN;
           txt('auto-status', '✓ Hazır');
           txt('auto-debug', 'Yeni hamle bekleniyor...');
-        }
-        if (typeof msg === 'string' && msg.includes('info depth')) {
-          const d = msg.match(/depth (\d+)/);
-          const cp = msg.match(/cp (-?\d+)/);
-          const mate = msg.match(/mate (-?\d+)/);
-          const pv = msg.match(/pv (.+)/);
-          let s = '';
-          if (d) s += 'D' + d[1];
-          if (cp) s += ' ' + ((+cp[1] > 0 ? '+' : '') + cp[1]);
-          if (mate) s += ' Mate ' + Math.abs(mate[1]);
-          if (d && parseInt(d[1], 10) > 3) txt('auto-status', s);
-          if (pv) txt('auto-pv', 'PV: ' + pv[1].substring(0, 60));
         }
       };
       engine.onerror = () => {
@@ -1264,6 +1481,7 @@
     const force = e.detail && e.detail.force;
     const gameLive = !!(e.detail && e.detail.gameLive);
     const activeColor = e.detail && e.detail.activeColor;
+
     if (activeColor === 'b' || activeColor === 'w') {
       lastInjectActiveColor = activeColor;
     }

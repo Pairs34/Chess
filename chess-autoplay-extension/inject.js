@@ -1,8 +1,30 @@
 (function () {
   'use strict';
 
-  const NS_STORE = '_cfx0';
-  const INJECT_STORE = '_cfx1';
+  // stealth.js ile aynı META_SEED_KEY türetme mantığı
+  const META_SEED_KEY = '__meta_' + (function () {
+    const base = (navigator.hardwareConcurrency || 4) +
+                 (navigator.language || 'en') +
+                 (screen.colorDepth || 24) +
+                 (screen.width || 0);
+    let h = 0;
+    for (let i = 0; i < base.length; i++) {
+      h = (Math.imul(31, h) + base.charCodeAt(i)) | 0;
+    }
+    return Math.abs(h).toString(36).slice(0, 6);
+  })();
+
+  function readMeta() {
+    try {
+      const raw = sessionStorage.getItem(META_SEED_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (e) {}
+    return null;
+  }
+
+  const _meta = readMeta() || { ns: '_n', inj: '_i' };
+  const NS_STORE     = _meta.ns;
+  const INJECT_STORE = _meta.inj;
 
   function readStore(key) {
     try { return sessionStorage.getItem(key); } catch (e) { return null; }
@@ -594,6 +616,36 @@
     return true;
   }
 
+  // Gerçekçi koordinat/timing jitter yardımcıları
+  function jitter(range) {
+    // Gaussian benzeri dağılım: iki uniform'un ortalaması (Box-Muller'dan daha hafif)
+    return (Math.random() + Math.random() - 1) * range;
+  }
+
+  function randInt(min, max) {
+    return Math.floor(Math.random() * (max - min + 1)) + min;
+  }
+
+  // Kübik easing: düzgün ivmelenip yavaşlar (gerçek fare hareketi gibi)
+  function easeInOut(t) {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  // Başlangıç noktasını taşın merkezi yerine üst 1/3 bölgesinde rastgele seç
+  function pickDownPoint(rect) {
+    const x = rect.left + rect.width  * (0.3 + Math.random() * 0.4);
+    const y = rect.top  + rect.height * (0.2 + Math.random() * 0.35);
+    return { x, y };
+  }
+
+  // Hedef noktasını kare merkezinden biraz kaydır
+  function pickUpPoint(center, squareW, squareH) {
+    return {
+      x: center.x + jitter(squareW * 0.18),
+      y: center.y + jitter(squareH * 0.18)
+    };
+  }
+
   function playSyntheticMove(from, to, mode, done) {
     const piece = getPieceAt(from);
     const bi = boardRect();
@@ -607,20 +659,33 @@
       if (done) done(false);
       return false;
     }
+
     const fr = piece.getBoundingClientRect();
-    const sx = fr.left + fr.width / 2;
-    const sy = fr.top + fr.height / 2;
+    const sqW = bi.rect.width / 8;
+    const sqH = bi.rect.height / 8;
+
+    // Başlangıç: taşın merkezi değil, rastgele bir iç nokta
+    const downPt = pickDownPoint(fr);
+    const sx = downPt.x;
+    const sy = downPt.y;
+
+    // Hedef: kare merkezinden biraz sapmış
+    const upPt = pickUpPoint(tp, sqW, sqH);
+    const tx = upPt.x;
+    const ty = upPt.y;
+
+    // pointerdown öncesi kısa bir hover gecikmesi (40-90ms)
+    const hoverDelay = randInt(40, 90);
 
     dispatchAt(surface, 'pointerover', sx, sy, 0);
     dispatchAt(surface, 'pointerenter', sx, sy, 0);
-    dispatchAt(piece, 'pointerdown', sx, sy, 1);
-    dispatchAt(piece, 'mousedown', sx, sy, 1);
 
     function finishUp() {
       try {
-        dispatchAt(null, 'pointerup', tp.x, tp.y, 0);
-        dispatchAt(null, 'mouseup', tp.x, tp.y, 0);
-        dispatchAt(null, 'click', tp.x, tp.y, 0);
+        dispatchAt(null, 'pointerup', tx, ty, 0);
+        dispatchAt(null, 'mouseup', tx, ty, 0);
+        // click koordinatı da hafifçe farklı olabilir
+        dispatchAt(null, 'click', tx + jitter(2), ty + jitter(2), 0);
         if (done) done(true);
       } catch (err) {
         dbg('UP:' + err.message);
@@ -628,40 +693,56 @@
       }
     }
 
-    if (mode === 'click') {
-      setTimeout(function () {
+    setTimeout(function () {
+      dispatchAt(piece, 'pointerdown', sx, sy, 1);
+      dispatchAt(piece, 'mousedown', sx, sy, 1);
+
+      if (mode === 'click') {
+        // Click modu: tek bir pointermove sonra bırak (25-55ms gecikme)
+        setTimeout(function () {
+          try {
+            dispatchAt(null, 'pointermove', tx + jitter(3), ty + jitter(3), 1);
+            dispatchAt(null, 'mousemove',  tx + jitter(3), ty + jitter(3), 1);
+            setTimeout(finishUp, randInt(25, 55));
+          } catch (err) {
+            dbg('CL:' + err.message);
+            if (done) done(false);
+          }
+        }, randInt(35, 70));
+        return;
+      }
+
+      // Drag modu: easing eğrisiyle, değişken adım sayısı ve timing
+      const steps   = randInt(10, 18);       // 14 sabit değil
+      const stepMs  = randInt(12, 24);       // 18ms sabit değil
+      let step = 0;
+
+      // Hafif yay (arc) efekti: dikey eksenде küçük kavis
+      const arcHeight = jitter(sqH * 0.12);
+
+      setTimeout(function dragStep() {
         try {
-          dispatchAt(null, 'pointermove', tp.x, tp.y, 1);
-          dispatchAt(null, 'mousemove', tp.x, tp.y, 1);
-          setTimeout(finishUp, 30);
+          step++;
+          const raw = step / steps;
+          const t   = easeInOut(raw);
+          const x   = sx + (tx - sx) * t + jitter(1.5);
+          // Hafif kübik arc: sin eğrisi ile dikey kavis
+          const arc = arcHeight * Math.sin(Math.PI * raw);
+          const y   = sy + (ty - sy) * t + arc + jitter(1.5);
+          dispatchAt(surface, 'pointermove', x, y, 1);
+          dispatchAt(surface, 'mousemove',   x, y, 1);
+          if (step < steps) {
+            setTimeout(dragStep, stepMs + randInt(-4, 4));
+          } else {
+            setTimeout(finishUp, randInt(18, 40));
+          }
         } catch (err) {
-          dbg('CL:' + err.message);
+          dbg('DR:' + err.message);
           if (done) done(false);
         }
-      }, 45);
-      return true;
-    }
+      }, randInt(30, 60));
+    }, hoverDelay);
 
-    const steps = 14;
-    let step = 0;
-    setTimeout(function dragStep() {
-      try {
-        step++;
-        const t = step / steps;
-        const x = sx + (tp.x - sx) * t;
-        const y = sy + (tp.y - sy) * t;
-        dispatchAt(surface, 'pointermove', x, y, 1);
-        dispatchAt(surface, 'mousemove', x, y, 1);
-        if (step < steps) {
-          setTimeout(dragStep, 18);
-        } else {
-          setTimeout(finishUp, 25);
-        }
-      } catch (err) {
-        dbg('DR:' + err.message);
-        if (done) done(false);
-      }
-    }, 45);
     return true;
   }
 

@@ -1,10 +1,21 @@
 (function (global) {
   'use strict';
 
-  const NS_STORE = '_cfx0';
-  const INJECT_STORE = '_cfx1';
-  const ENGINE_LOCK = '_cfx2';
-  const EXT_SLOT = '_cfx3';
+  // Meta-key: sessionStorage'daki meta-key isimlerini tutan key.
+  // İlk çalışmada rastgele oluşturulur, sayfada sabit kalır.
+  const META_SEED_KEY = '__meta_' + (function () {
+    // Tarayıcı parmak izi karışımından kısa bir deterministik hash üret.
+    // Bu değer tarayıcı/origin başına sabittir ama extension dışından tahmin edilemez.
+    const base = (navigator.hardwareConcurrency || 4) +
+                 (navigator.language || 'en') +
+                 (screen.colorDepth || 24) +
+                 (screen.width || 0);
+    let h = 0;
+    for (let i = 0; i < base.length; i++) {
+      h = (Math.imul(31, h) + base.charCodeAt(i)) | 0;
+    }
+    return Math.abs(h).toString(36).slice(0, 6);
+  })();
 
   function rand(n) {
     const c = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -26,6 +37,33 @@
     const s = store();
     if (s) s.setItem(key, val);
   }
+
+  // Meta-key tablosu: NS_STORE, INJECT_STORE, ENGINE_LOCK, EXT_SLOT için
+  // gerçek sessionStorage key isimlerini saklar.
+  function getMetaKeys() {
+    const s = store();
+    if (!s) return null;
+    const raw = s.getItem(META_SEED_KEY);
+    if (raw) {
+      try { return JSON.parse(raw); } catch (e) {}
+    }
+    // İlk kez: 4 adet rastgele key ismi üret
+    const keys = {
+      ns:   rand(8),
+      inj:  rand(8),
+      eng:  rand(8),
+      slot: rand(8)
+    };
+    try { s.setItem(META_SEED_KEY, JSON.stringify(keys)); } catch (e) {}
+    return keys;
+  }
+
+  const _meta = getMetaKeys() || { ns: '_n', inj: '_i', eng: '_e', slot: '_s' };
+
+  const NS_STORE     = _meta.ns;
+  const INJECT_STORE = _meta.inj;
+  const ENGINE_LOCK  = _meta.eng;
+  const EXT_SLOT     = _meta.slot;
 
   function namespace() {
     let ns = read(NS_STORE);
@@ -167,19 +205,35 @@
 
     injectPageScript: function (getUrl, onError) {
       return new Promise(function (resolve) {
-        const s = document.createElement('script');
+        // chess.com CSP'si blob: URL'den script yüklemeye izin vermiyor.
+        // chrome-extension:// URL CSP'de açıkça izinli (manifest web_accessible_resources).
+        // Script DOM'a eklenir, onload'da hemen kaldırılır — kaynak URL kısa süre görünür.
+        var s = document.createElement('script');
         s.src = getUrl();
         s.onload = function () {
           s.remove();
           resolve(true);
         };
         s.onerror = function (e) {
+          s.remove();
           if (onError) onError(e);
           resolve(false);
         };
         (document.head || document.documentElement).appendChild(s);
       });
     },
+
+    // Panel için masum görünen data attribute adı (her session rastgele)
+    // "data-cfx" veya "data-board-overlay" gibi sabit isimler yerine
+    panelAttr: (function () {
+      // İnsan tarafından yazılmış gibi görünen, rastgele seçilmiş masum isimler
+      const candidates = [
+        'data-board-ui', 'data-layout-widget', 'data-ui-overlay',
+        'data-sidebar-panel', 'data-board-helper', 'data-analysis-panel',
+        'data-move-helper', 'data-game-widget', 'data-board-panel'
+      ];
+      return candidates[(Math.random() * candidates.length) | 0];
+    })(),
 
     dispatch: function (name, detail) {
       global.document.dispatchEvent(new CustomEvent(name, { detail: detail || {}, bubbles: true }));
@@ -197,7 +251,8 @@
         }
         if (document.getElementById('chess-auto-panel')) leaks.push('dom:chess-auto-panel');
         if (document.getElementById('chess-poc-panel')) leaks.push('dom:chess-poc-panel');
-        document.querySelectorAll('script[src*="chrome-extension"]').forEach(function (el) {
+        // blob: URL ile yüklenen script'ler artık chrome-extension:// içermez
+        document.querySelectorAll('script[src^="chrome-extension"]').forEach(function (el) {
           leaks.push('script:' + el.src);
         });
       } catch (e) {}
