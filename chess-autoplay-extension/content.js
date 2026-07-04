@@ -36,6 +36,7 @@
   let _openingSelectedForColor = null;
   let _lastGameId = 0;
   let _userMoveCount = 0;
+  let _bookDisabled = false;
 
   const OPENING_BOOK = {
     w: [
@@ -104,7 +105,7 @@
     if (activeColor !== userColor) return null;
     const maxBookDepth = 5;
     if (_userMoveCount >= maxBookDepth) return null;
-    if (_userMoveCount === 0 && isGameInProgress()) return null;
+    if (_bookDisabled) return null;
     if (_currentOpeningLine && _openingSelectedForColor !== userColor) {
       _currentOpeningLine = null;
       _openingSelectedForColor = null;
@@ -209,7 +210,7 @@
   }
 
   function humanDelay(fen) {
-    if (_userMoveCount <= 1 && !isGameInProgress()) return 500;
+    if (_userMoveCount <= 1 && !_bookDisabled) return 500;
 
     const range      = getDelayRangeSec();
     const complexity = estimateComplexity(fen);
@@ -1597,8 +1598,9 @@
         _currentOpeningLine = null;
         _openingSelectedForColor = null;
         _userMoveCount = 0;
+        _bookDisabled = isGameInProgress();
         _lastGameId++;
-        addLog('Oyun basladi, yon bekleniyor...');
+        addLog('Oyun basladi, yon bekleniyor...' + (_bookDisabled ? ' (ortada, book kapali)' : ''));
         txt('auto-status', 'Oyun basladi');
         lastCompletedFEN = null;
       } else {
@@ -1607,6 +1609,7 @@
         _currentOpeningLine = null;
         _openingSelectedForColor = null;
         _userMoveCount = 0;
+        _bookDisabled = false;
         txt('auto-status', 'Oyun baslangici bekleniyor...');
         txt('auto-move', 'Oyun henuz baslamadi');
         addLog('Oyun baslangici bekleniyor');

@@ -31,6 +31,7 @@
   let _openingSelectedForColor = null;
   let _lastGameId = 0;
   let _userMoveCount = 0;
+  let _bookDisabled = false;
 
   const OPENING_BOOK = {
     w: [
@@ -99,7 +100,7 @@
     if (activeColor !== userColor) return null;
     const maxBookDepth = 5;
     if (_userMoveCount >= maxBookDepth) return null;
-    if (_userMoveCount === 0 && isGameInProgress()) return null;
+    if (_bookDisabled) return null;
     if (_currentOpeningLine && _openingSelectedForColor !== userColor) {
       _currentOpeningLine = null;
       _openingSelectedForColor = null;
@@ -699,8 +700,9 @@
         _currentOpeningLine = null;
         _openingSelectedForColor = null;
         _userMoveCount = 0;
+        _bookDisabled = isGameInProgress();
         _lastGameId++;
-        addLog('Oyun basladi');
+        addLog('Oyun basladi' + (_bookDisabled ? ' (ortada, book kapali)' : ''));
         txt('poc-status', 'Oyun aktif');
         lastCompletedFEN = null;
       } else {
@@ -708,6 +710,7 @@
         _currentOpeningLine = null;
         _openingSelectedForColor = null;
         _userMoveCount = 0;
+        _bookDisabled = false;
         txt('poc-status', 'Oyun bekleniyor...');
         txt('poc-move', '—');
         addLog('Oyun bekleniyor');
