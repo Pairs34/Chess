@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime.CNC7AqOflz.chunk.js";import{m as t,p as n}from"./shared.eager.DZt5MlkLIy.chunk.js";async function r(e){return t({method:`get`,...e})}var i=e((()=>{n()}));export{i as n,r as t};
