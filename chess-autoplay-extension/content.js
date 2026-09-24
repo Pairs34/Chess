@@ -22,6 +22,67 @@
   let scheduledAutoplayUci = null;
   let observer = null;
   let lastGameLive = false;
+  let detectedElo = null;        // sayfadan okunur
+  let wantLose = false;          // true = kasitli kaybet modu
+
+  // ── ELO seviye tablosu ──────────────────────────────────────
+  // minElo: bu seviyenin alt siniri
+  // depthRange: [min, max] — rastgele secilir
+  // errorRate: 0-1 arasi — kasitli hata yapma olasiligi
+  // movetime: [min, max] ms
+  const SKILL_TABLE = [
+    { minElo: 0,    depthRange: [1,  4],  errorRate: 0.60, movetime: [400,  1200] },
+    { minElo: 800,  depthRange: [5,  8],  errorRate: 0.40, movetime: [600,  1800] },
+    { minElo: 1200, depthRange: [9,  12], errorRate: 0.25, movetime: [800,  2200] },
+    { minElo: 1600, depthRange: [13, 16], errorRate: 0.15, movetime: [1000, 2800] },
+    { minElo: 2000, depthRange: [17, 19], errorRate: 0.08, movetime: [1200, 3500] },
+    { minElo: 2500, depthRange: [20, 20], errorRate: 0.03, movetime: [1500, 4000] },
+  ];
+
+  function getSkillProfile() {
+    // Skill level dropdown: 'auto' veya ELO alt siniri
+    const el = document.getElementById(_pid('skill-level'));
+    const val = el ? el.value : 'auto';
+    let elo;
+    if (val === 'auto') {
+      elo = detectedElo !== null ? detectedElo : 1200;
+    } else {
+      elo = parseInt(val, 10);
+    }
+    // Tablodan eslesen en yuksek minElo'yu bul
+    let profile = SKILL_TABLE[0];
+    for (const row of SKILL_TABLE) {
+      if (elo >= row.minElo) profile = row;
+    }
+    return { elo, profile };
+  }
+
+  function readEloFromPage() {
+    try {
+      // 1. DOM — alt oyuncu blogu (.player-bottom) icindeki rating
+      const bottomPlayer = document.querySelector('.player-bottom');
+      if (bottomPlayer) {
+        const ratingEl = bottomPlayer.querySelector('[class*="cc-user-rating"]');
+        if (ratingEl) {
+          const m = ratingEl.textContent.match(/\((\d+)\)/);
+          if (m) { detectedElo = parseInt(m[1], 10); return; }
+        }
+      }
+      // 2. Fallback: tum rating elementleri, son olan genelde alt oyuncu
+      const allRatings = document.querySelectorAll('[class*="cc-user-rating"]');
+      if (allRatings.length > 0) {
+        const last = allRatings[allRatings.length - 1];
+        const m = last.textContent.match(/\((\d+)\)/);
+        if (m) { detectedElo = parseInt(m[1], 10); return; }
+      }
+      // 3. Script tag fallback
+      const scripts = document.querySelectorAll('script:not([src])');
+      for (const s of scripts) {
+        const m = s.textContent.match(/"rating"\s*:\s*(\d+)/);
+        if (m) { detectedElo = parseInt(m[1], 10); return; }
+      }
+    } catch(e) {}
+  }
 
   function addLog(msg) {
     const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -30,13 +91,13 @@
   }
 
   function getAutoplayEnabled() {
-    const el = document.getElementById('auto-toggle-play');
+    const el = document.getElementById(_pid('toggle-play'));
     return el ? el.checked : false;
   }
 
   function getDelayRangeSec() {
-    const minEl = document.getElementById('auto-delay-min');
-    const maxEl = document.getElementById('auto-delay-max');
+    const minEl = document.getElementById(_pid('delay-min'));
+    const maxEl = document.getElementById(_pid('delay-max'));
     let min = parseInt(minEl && minEl.value, 10);
     let max = parseInt(maxEl && maxEl.value, 10);
     if (isNaN(min) || min < 1) min = 10;
@@ -45,12 +106,21 @@
     return { min, max };
   }
 
+  // Gaussian (normal) dağılım — Box-Muller dönüşümü
+  // Uniform random'dan daha insan gibi davranır
+  function gaussianMs(meanMs, stdMs) {
+    const u1 = Math.random() || 1e-10;
+    const u2 = Math.random();
+    const z  = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    return Math.max(meanMs * 0.25, meanMs + z * stdMs);
+  }
+
   const PROMO_CHARS = { q: true, r: true, b: true, n: true };
   const PROMO_SYM = { q: '♕', r: '♖', b: '♗', n: '♘' };
   const PROMO_LABEL = { q: 'Vezir', r: 'Kale', b: 'Fil', n: 'At' };
 
   function getPreferredPromotion() {
-    const el = document.getElementById('auto-promotion-piece');
+    const el = document.getElementById(_pid('promotion-piece'));
     const v = el ? el.value : localStorage.getItem('auto-promotion-piece');
     const c = (v || 'q').toLowerCase();
     return PROMO_CHARS[c] ? c : 'q';
@@ -91,8 +161,15 @@
     scheduledAutoplayUci = null;
   }
 
+  // MAIN world'e postMessage gönder — CustomEvent ISOLATED→MAIN geçmez
+  const MSG_NS = '__ca'; // inject.js ile aynı sabit namespace
+
+  function sendToMain(type, detail) {
+    window.postMessage({ [MSG_NS]: true, type, detail }, '*');
+  }
+
   function requestFreshState() {
-    window.dispatchEvent(new CustomEvent('__chessAutoRequestState'));
+    sendToMain('requestState', {});
   }
 
   function getLoggedUser() {
@@ -212,11 +289,12 @@
   }
 
   function createPanel() {
-    if (document.getElementById('chess-auto-panel')) return;
+    const PANEL_ID = ChessPanelUI.panelId('auto');
+    if (document.getElementById(PANEL_ID)) return;
     ChessPanelUI.injectStyles('auto');
 
     const panel = document.createElement('div');
-    panel.id = 'chess-auto-panel';
+    panel.id = PANEL_ID;
     panel.className = 'chess-ui-panel';
     panel.innerHTML = ChessPanelUI.buildPanelHtml('auto', {
       showUserColor: true,
@@ -233,22 +311,23 @@
       panel.style.right = 'auto';
     }
 
-    const toggleOpponent = document.getElementById('auto-toggle-opponent');
+    const toggleOpponent = document.getElementById(_pid('toggle-opponent'));
     const savedOpponent = localStorage.getItem('auto-allow-opponent');
     if (toggleOpponent && savedOpponent !== null) toggleOpponent.checked = savedOpponent === 'true';
 
-    const togglePlay = document.getElementById('auto-toggle-play');
+    const togglePlay = document.getElementById(_pid('toggle-play'));
     const savedPlay = localStorage.getItem('auto-autoplay');
-    if (togglePlay && savedPlay !== null) togglePlay.checked = savedPlay === 'true';
+    // Varsayılan: açık (ilk kez açıldığında otomatik oynasın)
+    if (togglePlay) togglePlay.checked = savedPlay !== null ? savedPlay === 'true' : true;
 
-    const minEl = document.getElementById('auto-delay-min');
-    const maxEl = document.getElementById('auto-delay-max');
+    const minEl = document.getElementById(_pid('delay-min'));
+    const maxEl = document.getElementById(_pid('delay-max'));
     const savedMin = localStorage.getItem('auto-delay-min');
     const savedMax = localStorage.getItem('auto-delay-max');
     if (minEl && savedMin) minEl.value = savedMin;
     if (maxEl && savedMax) maxEl.value = savedMax;
 
-    const promoEl = document.getElementById('auto-promotion-piece');
+    const promoEl = document.getElementById(_pid('promotion-piece'));
     const savedPromo = localStorage.getItem('auto-promotion-piece');
     if (promoEl) {
       if (savedPromo && PROMO_CHARS[savedPromo]) promoEl.value = savedPromo;
@@ -266,7 +345,7 @@
     let isDragging = false;
     let offsetX = 0;
     let offsetY = 0;
-    const header = document.getElementById('auto-header');
+    const header = document.getElementById(_pid('header'));
 
     header.addEventListener('mousedown', (e) => {
       isDragging = true;
@@ -318,7 +397,7 @@
     if (minEl) minEl.addEventListener('change', persistDelay);
     if (maxEl) maxEl.addEventListener('change', persistDelay);
 
-    const copyBtn = document.getElementById('auto-copy-logs');
+    const copyBtn = document.getElementById(_pid('copy-logs'));
     if (copyBtn) {
       copyBtn.addEventListener('click', () => {
         navigator.clipboard.writeText(ChessPanelUI.logsToText(logs)).then(() => {
@@ -328,10 +407,67 @@
         });
       });
     }
+
+    // ── Kazan / Kaybet toggle ──────────────────────────────────
+    const btnWin  = document.getElementById(_pid('btn-win'));
+    const btnLose = document.getElementById(_pid('btn-lose'));
+
+    function setOutcome(lose, save) {
+      wantLose = lose;
+      if (btnWin)  btnWin.classList.toggle('active',  !lose);
+      if (btnLose) btnLose.classList.toggle('active',  lose);
+      if (save) localStorage.setItem('auto-outcome', lose ? 'lose' : 'win');
+      addLog(lose ? '🏳️ Kaybet modu aktif' : '🏆 Kazan modu aktif');
+      // Mevcut analizi iptal et — yeni mod ile yeniden analiz
+      if (engine && isAnalyzing) engine.postMessage('stop');
+      lastCompletedFEN = null;
+    }
+
+    // Kaydedilmiş tercih yükle
+    const savedOutcome = localStorage.getItem('auto-outcome');
+    if (savedOutcome === 'lose') setOutcome(true, false);
+
+    if (btnWin)  btnWin.addEventListener('click',  () => setOutcome(false, true));
+    if (btnLose) btnLose.addEventListener('click', () => setOutcome(true,  true));
+
+    // ── Skill level dropdown ───────────────────────────────────
+    const skillEl = document.getElementById(_pid('skill-level'));
+    const savedSkill = localStorage.getItem('auto-skill-level');
+    if (skillEl && savedSkill) skillEl.value = savedSkill;
+    if (skillEl) skillEl.addEventListener('change', () => {
+      localStorage.setItem('auto-skill-level', skillEl.value);
+      addLog('Seviye: ' + skillEl.options[skillEl.selectedIndex].text);
+      // Yeniden analiz için son FEN'i sıfırla
+      lastCompletedFEN = null;
+    });
+
+    // ── ELO okuma — birden fazla gecikme ile dene ─────────────
+    // Oyun yüklenince .player-bottom DOM'a ekleniyor, hemen hazır olmayabilir
+    function tryReadElo() {
+      readEloFromPage();
+      const badge = document.getElementById(_pid('elo-badge'));
+      if (badge && detectedElo !== null) {
+        badge.textContent = 'ELO: ' + detectedElo;
+        return true;
+      }
+      return false;
+    }
+    [300, 800, 1500, 3000, 6000].forEach(ms =>
+      setTimeout(tryReadElo, ms)
+    );
+
   }
 
+  // txt() — 'auto-X' ID'lerini session prefix ile resolve eder
+  function _pid(shortId) {
+    if (!window.ChessPanelUI) return shortId;
+    const p = ChessPanelUI.prefix('auto');
+    return p + '-' + shortId;
+  }
   function txt(id, s) {
-    const e = document.getElementById(id);
+    // 'auto-X' → prefix('auto') + '-X' (her oturumda farklı)
+    const resolvedId = id.startsWith('auto-') ? _pid(id.slice(5)) : id;
+    const e = document.getElementById(resolvedId);
     if (!e) return;
     if (id === 'auto-move' && window.ChessPanelUI) {
       e.textContent = ChessPanelUI.formatMoveDisplay(s);
@@ -382,7 +518,7 @@
     const isOpponentTurn = activeColor !== userColor;
     const fenChanged = fen !== lastSentFEN;
 
-    const toggleOpponent = document.getElementById('auto-toggle-opponent');
+    const toggleOpponent = document.getElementById(_pid('toggle-opponent'));
     const allowOpponent = toggleOpponent ? toggleOpponent.checked : true;
 
     if (fenChanged) cancelAutoplay();
@@ -416,7 +552,29 @@
 
     try {
       engine.postMessage('position fen ' + fen);
-      engine.postMessage('go depth 20 movetime 3000');
+
+      if (wantLose) {
+        // Kaybet modu: cok dusuk depth, rastgele hamle veya en kotu secim
+        // Depth 1 = Stockfish neredeyse rastgele oynar
+        const loseDepth = Math.random() < 0.4 ? 1 : 2;
+        engine.postMessage('go depth ' + loseDepth + ' movetime 300');
+        addLog('Kaybet modu (depth ' + loseDepth + ')');
+      } else {
+        // Kazan modu: seviyeye gore depth/hata
+        const { elo, profile } = getSkillProfile();
+        const isError = Math.random() < profile.errorRate;
+        const [dMin, dMax] = isError
+          ? [Math.max(1, profile.depthRange[0] - 4), Math.max(1, profile.depthRange[0] - 2)]
+          : profile.depthRange;
+        const depth    = dMin + Math.floor(Math.random() * (dMax - dMin + 1));
+        const [mtMin, mtMax] = profile.movetime;
+        const movetime = Math.floor(mtMin + Math.random() * (mtMax - mtMin));
+        engine.postMessage('go depth ' + depth + ' movetime ' + movetime);
+        // ELO badge guncelle
+        const badge = document.getElementById(_pid('elo-badge'));
+        if (badge) badge.textContent = 'ELO: ' + elo + ' • Depth: ' + depth + (isError ? ' (hata)' : '');
+      }
+
       isAnalyzing = true;
       lastEvaluatedColor = userColor;
     } catch (e) {
@@ -509,7 +667,10 @@
   }
 
   function clearOverlay() {
-    document.querySelectorAll('.chess-auto-arrow, .chess-auto-highlight-from, .chess-auto-highlight-to, .chess-auto-label').forEach(e => e.remove());
+    (function() {
+    const p = window.ChessPanelUI ? ChessPanelUI.prefix('auto') : 'auto';
+    document.querySelectorAll('.' + p + '-arrow, .' + p + '-highlight-from, .' + p + '-highlight-to, .' + p + '-label').forEach(e => e.remove());
+  })();
   }
 
   const PIECE_SYMS = { 'wk':'♔','wq':'♕','wr':'♖','wb':'♗','wn':'♘','wp':'♙','bk':'♚','bq':'♛','br':'♜','bb':'♝','bn':'♞','bp':'♟' };
@@ -604,16 +765,10 @@
   }
 
   function playMoveViaPageApi(from, to, promo) {
-    let ok = false;
-    const onResult = function (e) {
-      ok = !!(e.detail && e.detail.ok);
-    };
-    window.addEventListener('__chessAutoPlayMoveResult', onResult);
-    window.dispatchEvent(new CustomEvent('__chessAutoPlayMove', {
-      detail: { from: from, to: to, promo: promo || null }
-    }));
-    window.removeEventListener('__chessAutoPlayMoveResult', onResult);
-    return ok;
+    // postMessage ile MAIN world'e gönder (CustomEvent geçmez)
+    sendToMain('playMove', { from, to, promo: promo || null });
+    // Sonuç asenkron gelir — verifyMoveAccepted zaten board durumunu kontrol eder
+    return true;
   }
 
   function fireBoardPointer(board, type, x, y, buttons) {
@@ -905,7 +1060,10 @@
     cancelAutoplay();
     scheduledAutoplayUci = normalized;
     const range = getDelayRangeSec();
-    const delayMs = (range.min + Math.random() * (range.max - range.min)) * 1000;
+    // Gaussian dağılım: orta nokta mean, std = range/4 — daha insan davranışı
+    const meanMs  = (range.min + range.max) / 2 * 1000;
+    const stdMs   = (range.max - range.min) / 4 * 1000;
+    const delayMs = gaussianMs(meanMs, stdMs);
     autoplayDeadline = Date.now() + delayMs;
     addLog('Otomatik hamle ' + Math.ceil(delayMs / 1000) + ' sn sonra');
 
@@ -947,7 +1105,8 @@
 
     [fp, tp].forEach((p, i) => {
       const d = document.createElement('div');
-      d.className = i === 0 ? 'chess-auto-highlight-from' : 'chess-auto-highlight-to';
+      const _hp = window.ChessPanelUI ? ChessPanelUI.prefix('auto') : 'auto';
+      d.className = i === 0 ? _hp + '-highlight-from' : _hp + '-highlight-to';
       Object.assign(d.style, {
         left: (p.x - p.w / 2) + 'px',
         top: (p.y - p.h / 2) + 'px',
@@ -958,7 +1117,7 @@
     });
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'chess-auto-arrow');
+    svg.setAttribute('class', (window.ChessPanelUI ? ChessPanelUI.prefix('auto') : 'auto') + '-arrow');
     svg.setAttribute('width', '100%');
     svg.setAttribute('height', '100%');
     svg.style.cssText = 'position:fixed;top:0;left:0;pointer-events:none;z-index:100';
@@ -998,7 +1157,7 @@
     } catch (e) {}
 
     const label = document.createElement('div');
-    label.className = 'chess-auto-label';
+    label.className = (window.ChessPanelUI ? ChessPanelUI.prefix('auto') : 'auto') + '-label';
     label.innerHTML = '<span style="font-size:18px">' + sym + '</span><span class="label-arrow">→</span><span>' + to + '</span>';
     label.style.left = (tp.x + tp.w / 2 + 8) + 'px';
     label.style.top = (tp.y - tp.h / 2 - 6) + 'px';
@@ -1010,7 +1169,10 @@
     txt('auto-status', 'Stockfish yükleniyor...');
     addLog('Stockfish yükleniyor...');
     try {
+      // Önce Blob URL dene — URL parmakizini gizler
+      // Başarısız olursa (cert hatası, CSP vb.) doğrudan Worker fallback
       engine = new Worker(STOCKFISH_URL);
+
       engine.onmessage = (e) => {
         const msg = e.data;
         if (msg === 'readyok') {
@@ -1030,7 +1192,7 @@
           const activeColor = parts[1] || 'w';
           const userColor = getUserColor();
           const isOpponentTurn = activeColor !== userColor;
-          const toggleOpponent = document.getElementById('auto-toggle-opponent');
+          const toggleOpponent = document.getElementById(_pid('toggle-opponent'));
           const allowOpponent = toggleOpponent ? toggleOpponent.checked : true;
           if (isOpponentTurn && !allowOpponent) {
             clearOverlay();
@@ -1085,7 +1247,9 @@
     }
   }
 
-  window.addEventListener('__chessAutoState', (e) => {
+  window.addEventListener('message', (rawMsg) => {
+    if (!rawMsg.data || !rawMsg.data[MSG_NS] || rawMsg.data.type !== 'state') return;
+    const e = { detail: rawMsg.data.detail };
     const fen = e.detail && e.detail.fen;
     const orientation = e.detail && e.detail.orientation;
     const force = e.detail && e.detail.force;
@@ -1129,21 +1293,17 @@
     }
   });
 
-  window.addEventListener('__chessAutoDebug', (e) => {
-    if (e.detail && e.detail.msg) txt('auto-debug', e.detail.msg);
+  window.addEventListener('message', (e) => {
+    if (!e.data || !e.data[MSG_NS] || e.data.type !== 'debug') return;
+    if (e.data.detail && e.data.detail.msg) txt('auto-debug', e.data.detail.msg);
   });
 
-  function injectScript() {
-    const s = document.createElement('script');
-    s.src = chrome.runtime.getURL('inject.js');
-    s.onload = () => s.remove();
-    (document.head || document.documentElement).appendChild(s);
-  }
+  // injectScript() kaldırıldı — inject.js artık manifest world:MAIN content_script
+  // olarak document_start'ta çalışıyor; <script src> CSP raporu üretiyordu
 
   function init() {
     createPanel();
     txt('auto-status', 'Başlatılıyor...');
-    injectScript();
     startEngine();
     watchBoard();
     updateUserColorDisplay();

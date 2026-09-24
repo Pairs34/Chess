@@ -1,6 +1,10 @@
 (function (global) {
   'use strict';
 
+  // DOM tespit sistemine karşı session prefix
+  const _SESSION = Math.random().toString(36).slice(2, 8);
+  window.__caSession = _SESSION; // content.js okuyacak
+
   const THEMES = {
     poc: {
       accent: '#818cf8',
@@ -27,11 +31,11 @@
   }
 
   function panelId(themeKey) {
-    return themeKey === 'poc' ? 'chess-poc-panel' : 'chess-auto-panel';
+    return '_p' + _SESSION + (themeKey === 'poc' ? '0' : '1');
   }
 
   function prefix(themeKey) {
-    return themeKey === 'poc' ? 'poc' : 'auto';
+    return '_' + _SESSION + (themeKey === 'poc' ? '0' : '1');
   }
 
   function injectStyles(themeKey) {
@@ -202,6 +206,29 @@
       .chess-${p}-label .label-arrow { color: #f87171; margin: 0 6px; }
       @keyframes ${p}-hl-from { 0%,100% { transform: scale(1); opacity: 0.75; } 50% { transform: scale(1.12); opacity: 1; } }
       @keyframes ${p}-hl-to { 0%,100% { transform: scale(1); opacity: 0.75; } 50% { transform: scale(1.15); opacity: 1; } }
+      #${pid} .chess-ui-outcome {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px;
+      }
+      #${pid} .chess-ui-outcome-btn {
+        padding: 10px 0; border: 2px solid transparent; border-radius: 10px;
+        font-size: 14px; font-weight: 700; cursor: pointer;
+        transition: all 0.2s; background: rgba(30,41,59,0.8); color: #94a3b8;
+        letter-spacing: 0.02em;
+      }
+      #${pid} .chess-ui-outcome-btn.win-btn { border-color: rgba(52,211,153,0.3); }
+      #${pid} .chess-ui-outcome-btn.lose-btn { border-color: rgba(248,113,113,0.3); }
+      #${pid} .chess-ui-outcome-btn.win-btn.active {
+        background: rgba(52,211,153,0.2); color: #34d399;
+        border-color: #34d399; box-shadow: 0 0 14px rgba(52,211,153,0.3);
+      }
+      #${pid} .chess-ui-outcome-btn.lose-btn.active {
+        background: rgba(248,113,113,0.2); color: #f87171;
+        border-color: #f87171; box-shadow: 0 0 14px rgba(248,113,113,0.3);
+      }
+      #${pid} .chess-ui-elo-badge {
+        font-size: 11px; color: #64748b; text-align: right;
+        padding: 2px 0 8px;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -230,6 +257,11 @@
           '<div id="' + p + '-move">—</div>' +
         '</div>' +
         '<div class="chess-ui-meta">' + userColorRow + '</div>' +
+        '<div class="chess-ui-outcome">' +
+          '<button type="button" class="chess-ui-outcome-btn win-btn active" id="' + p + '-btn-win">🏆 Kazan</button>' +
+          '<button type="button" class="chess-ui-outcome-btn lose-btn" id="' + p + '-btn-lose">🏳️ Kaybet</button>' +
+        '</div>' +
+        '<div class="chess-ui-elo-badge" id="' + p + '-elo-badge">ELO: —</div>' +
         '<details class="chess-ui-tech">' +
           '<summary>Teknik bilgi</summary>' +
           '<div class="chess-ui-tech-body">' +
@@ -261,26 +293,39 @@
   }
 
   function buildAutoplaySettingsHtml() {
+    const p = prefix('auto');
     return (
       '<div class="chess-ui-row" style="margin-top:4px">' +
         '<span class="chess-ui-row-label">Otomatik oyna</span>' +
-        '<label class="auto-switch">' +
-          '<input type="checkbox" id="auto-toggle-play">' +
-          '<span class="auto-slider"></span>' +
+        '<label class="' + p + '-switch">' +
+          '<input type="checkbox" id="' + p + '-toggle-play">' +
+          '<span class="' + p + '-slider"></span>' +
         '</label>' +
       '</div>' +
       '<div class="chess-ui-fields">' +
         '<div class="chess-ui-field">' +
-          '<label for="auto-delay-min">Min (sn)</label>' +
-          '<input type="number" id="auto-delay-min" min="1" max="600" value="10">' +
+          '<label for="' + p + '-delay-min">Min (sn)</label>' +
+          '<input type="number" id="' + p + '-delay-min" min="1" max="600" value="10">' +
         '</div>' +
         '<div class="chess-ui-field">' +
-          '<label for="auto-delay-max">Maks (sn)</label>' +
-          '<input type="number" id="auto-delay-max" min="1" max="600" value="30">' +
+          '<label for="' + p + '-delay-max">Maks (sn)</label>' +
+          '<input type="number" id="' + p + '-delay-max" min="1" max="600" value="30">' +
         '</div>' +
         '<div class="chess-ui-field chess-ui-field-full">' +
-          '<label for="auto-promotion-piece">Terfi taşı</label>' +
-          '<select id="auto-promotion-piece">' +
+          '<label for="' + p + '-skill-level">Oynama seviyesi</label>' +
+          '<select id="' + p + '-skill-level">' +
+            '<option value="auto">🎯 Otomatik (ELO\'dan)</option>' +
+            '<option value="0">🟤 Yeni Başlayan (0-800)</option>' +
+            '<option value="800">🟠 Acemi (800-1200)</option>' +
+            '<option value="1200">🟡 Orta (1200-1600)</option>' +
+            '<option value="1600">🟢 İyi (1600-2000)</option>' +
+            '<option value="2000">🔵 Uzman (2000-2500)</option>' +
+            '<option value="2500">🟣 Usta (2500+)</option>' +
+          '</select>' +
+        '</div>' +
+        '<div class="chess-ui-field chess-ui-field-full">' +
+          '<label for="' + p + '-promotion-piece">Terfi taşı</label>' +
+          '<select id="' + p + '-promotion-piece">' +
             '<option value="q">♕ Vezir</option>' +
             '<option value="r">♖ Kale</option>' +
             '<option value="b">♗ Fil</option>' +
@@ -290,6 +335,8 @@
       '</div>'
     );
   }
+
+
 
   function renderLogs(themeKey, logs) {
     const p = prefix(themeKey);
@@ -331,6 +378,7 @@
     logsToText: logsToText,
     formatMoveDisplay: formatMoveDisplay,
     panelId: panelId,
-    prefix: prefix
+    prefix: prefix,
+    session: _SESSION
   };
 })(typeof window !== 'undefined' ? window : self);
