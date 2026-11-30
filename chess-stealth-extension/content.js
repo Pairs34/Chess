@@ -25,11 +25,32 @@
   /* ---------------------------------------------------------------- */
 
   function boardEl() {
-    return document.querySelector('wc-chess-board') ||
-           document.querySelector('chess-board') ||
-           document.querySelector('#board-play-computer') ||
-           document.querySelector('#board-single') ||
-           document.querySelector('#game-board');
+    // Birden çok oyun sekmesi aynı anda DOM'da olabilir (chess.com oyunları
+    // sekme olarak tutar). Gizli sekmelerdeki eski tahtayı değil, GÖRÜNÜR
+    // tahtayı oku; aksi halde önceki maçın yönü/panelleri sonraki maça sızar.
+    const sels = ['wc-chess-board', 'chess-board', '#board-play-computer', '#board-single', '#game-board'];
+    for (const sel of sels) {
+      const all = document.querySelectorAll(sel);
+      for (let i = 0; i < all.length; i++) {
+        if (isVisible(all[i])) return all[i];
+      }
+    }
+    // Görünür yoksa ilkini dön (eski davranış).
+    for (const sel of sels) {
+      const el = document.querySelector(sel);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function isVisible(el) {
+    if (!el) return false;
+    try {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 1 && r.height > 1;
+    } catch (e) { return false; }
   }
 
   function shadowRoots(root, out, depth) {
@@ -132,6 +153,12 @@
 
   function playerNameFrom(root) {
     if (!root) return null;
+    // Yeni istemci: kullanıcı bloğunun ad parçası
+    const uname = root.querySelector('[data-user-block-part="username"], [data-test-element="user-tagline-username"]');
+    if (uname) {
+      const t = (uname.textContent || '').trim();
+      if (t && t.length < 40) return t.toLowerCase();
+    }
     const link = root.querySelector('a[href*="/member/"]');
     if (link) {
       const m = /\/member\/([^/?#]+)/.exec(link.getAttribute('href') || '');
@@ -147,67 +174,221 @@
     return null;
   }
 
-  function loggedUser() {
-    for (const sel of ['a[href*="/member/"][class*="username"]', '.nav-menu-username', '.navigation-username']) {
-      const el = document.querySelector(sel);
-      if (!el) continue;
-      const href = el.getAttribute && el.getAttribute('href');
-      if (href) {
-        const m = /\/member\/([^/?#]+)/.exec(href);
-        if (m) return m[1].toLowerCase();
+  /* Sunucu, `window.context.user` nesnesini satır içi <script> olarak gömer.
+   * ISOLATED world'den sayfa globaline erişilemez ama script'in metni
+   * DOM'dan okunabilir. Bu, "ben kimim" sorusunun en güvenilir kaynağıdır. */
+
+  function extractBalancedJson(text, startIdx) {
+    // startIdx: '{' konumu. Dize farkındalıklı parantez eşleştirme.
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = startIdx; i < text.length; i++) {
+      const c = text[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
       }
-      const t = (el.textContent || '').trim();
-      if (t && t.length < 40 && !/\s/.test(t)) return t.toLowerCase();
+      if (c === '"') { inStr = true; continue; }
+      if (c === '{') { depth++; continue; }
+      if (c === '}') {
+        depth--;
+        if (depth === 0) return text.slice(startIdx, i + 1);
+      }
     }
-    const a = document.querySelector('a[href^="/member/"]');
-    if (a) {
+    return null;
+  }
+
+  function validUsername(name) {
+    return typeof name === 'string' &&
+      /^[A-Za-z0-9_\-\.]{2,50}$/.test(name) &&
+      name.toLowerCase() !== 'guest';
+  }
+
+  function decodeJsString(s) {
+    // '\\u007B\\u0022...' biçimindeki JS dize kaçışlarını çözer.
+    try {
+      return s.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (all, g) => {
+        if (g === 'n') return '\n';
+        if (g === 't') return '\t';
+        if (g === 'r') return '\r';
+        if (g === 'b') return '\b';
+        if (g === 'f') return '\f';
+        if (g.length > 1 && (g[0] === 'u' || g[0] === 'x')) {
+          return String.fromCharCode(parseInt(g.slice(1), 16));
+        }
+        return g; // \" \\ \' vb.
+      });
+    } catch (e) { return s; }
+  }
+
+  function usernameFromJson(text) {
+    try {
+      const obj = JSON.parse(text);
+      if (obj && validUsername(obj.username)) return obj.username.toLowerCase();
+      if (obj && obj.user && validUsername(obj.user.username)) return obj.user.username.toLowerCase();
+    } catch (e) { /* sonraki */ }
+    return null;
+  }
+
+  function userFromContextScripts() {
+    const scripts = document.querySelectorAll('script');
+    for (let i = 0; i < scripts.length; i++) {
+      const text = scripts[i].textContent || '';
+      if (!text || text.indexOf('context') === -1) continue;
+
+      // A) context.user = {...} / window.context.user = {...}
+      let m = /(?:window\.)?context\.user\s*=\s*\{/.exec(text);
+      if (m) {
+        const lit = extractBalancedJson(text, m.index + m[0].length - 1);
+        let u = null;
+        if (lit) u = usernameFromJson(lit);
+        if (u) return u;
+        // JSON çözülemediyse (tek tırnak vb.): atamadan sonraki ilk username alanı
+        const win = text.slice(m.index, m.index + 12000);
+        const um = /["']username["']\s*:\s*["']([^"']+)["']/.exec(win);
+        if (um && validUsername(um[1])) return um[1].toLowerCase();
+      }
+
+      // B) context = {...} / window.context = {...} (içinde "user" alanı)
+      m = /(?:window\.)?context\s*=\s*\{/.exec(text);
+      if (m) {
+        const lit = extractBalancedJson(text, m.index + m[0].length - 1);
+        let u = null;
+        if (lit) u = usernameFromJson(lit);
+        if (u) return u;
+      }
+
+      // C) Kaçışlı form: context.user = JSON.parse('\\u007B...') vb.
+      const esr = /(?:window\.)?context(?:\.user)?\s*=\s*JSON\.parse\(\s*(["'])((?:\\.|(?!\1)[^\\])*)\1\s*\)/g;
+      let em;
+      while ((em = esr.exec(text))) {
+        const decoded = decodeJsString(em[2]);
+        const u = usernameFromJson(decoded);
+        if (u) return u;
+      }
+    }
+    return null;
+  }
+
+  let loggedUserCache = { at: 0, value: null };
+
+  function inPlayerPanel(el) {
+    return !!el.closest(
+      '.player-component, [class*="player-component"], .board-player-default, ' +
+      '#board-layout-player-top, #board-layout-player-bottom, [class*="board-layout-player"]'
+    );
+  }
+
+  function loggedUser() {
+    const now = Date.now();
+    // Yalnızca BULUNAN kimlik önbelleklenir; bulunamadıysa yeniden dene.
+    if (loggedUserCache.value && now - loggedUserCache.at < 30000) return loggedUserCache.value;
+    loggedUserCache.at = now;
+
+    const fromContext = userFromContextScripts();
+    if (fromContext) {
+      loggedUserCache.value = fromContext;
+      return fromContext;
+    }
+
+    // DOM yedekleri: gezinme çubuğundaki oturum linki.
+    // DİKKAT: yeni istemcide oyuncu panellerinin kullanıcı adı linkleri de
+    // "username" sınıfı taşır (user-username-component); bunlar kimlik kaynağı
+    // değildir — ilk panel üstteki oyuncuya aittir ve yanlış kişiyi döndürür.
+    for (const sel of [
+      'header a[href*="/member/"]',
+      'nav a[href*="/member/"]',
+      '.nav-menu-username',
+      '.navigation-username'
+    ]) {
+      const all = document.querySelectorAll(sel);
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        if (inPlayerPanel(el)) continue;
+        const href = el.getAttribute && el.getAttribute('href');
+        if (href) {
+          const m = /\/member\/([^/?#]+)/.exec(href);
+          if (m && validUsername(m[1])) return m[1].toLowerCase();
+        }
+        const t = (el.textContent || '').trim();
+        if (t && t.length < 40 && !/\s/.test(t) && validUsername(t)) return t.toLowerCase();
+      }
+    }
+    // Paneller dışındaki ilk üye linki (eski istemci nav vb.)
+    const links = document.querySelectorAll('a[href*="/member/"]');
+    for (let i = 0; i < links.length; i++) {
+      const a = links[i];
+      if (inPlayerPanel(a)) continue;
       const m = /\/member\/([^/?#]+)/.exec(a.getAttribute('href') || '');
-      if (m) return m[1].toLowerCase();
+      if (m && validUsername(m[1])) return m[1].toLowerCase();
     }
     return null;
   }
 
   function colorOfPlayerNode(node) {
-    const cls = (node.className || '') + ' ' +
-      (node.querySelector('[class*="clock-black"], [class*="clock-white"]')?.className || '');
-    if (/clock-black|-black\b|\bblack\b/.test(cls)) return 'b';
-    if (/clock-white|-white\b|\bwhite\b/.test(cls)) return 'w';
+    // Yeni istemci: saat bileşeni saat rengini taşır
+    // (clock-white / clock-black; theatre modunda clock-arrow … white/black)
+    const clock = node.querySelector('[class*="clock"]');
+    if (clock) {
+      const cls = ' ' + (clock.className || '') + ' ';
+      if (/\bblack\b/.test(cls)) return 'b';
+      if (/\bwhite\b/.test(cls)) return 'w';
+    }
+    const cls = ' ' + (node.className || '') + ' ';
+    if (/\bblack\b/.test(cls)) return 'b';
+    if (/\bwhite\b/.test(cls)) return 'w';
     return null;
+  }
+
+  function playerIsBottom(node) {
+    return /\bplayer-bottom\b/.test(node.className || '') ||
+      !!node.closest('[class*="player-bottom"]');
+  }
+
+  function colorFromPosition(node, flipped) {
+    // chess.com'un kendi formülü: panel konumu + tahta yönü → renk.
+    // (play.js: position top → flipped ? white : black)
+    return playerIsBottom(node) ? (flipped ? 'b' : 'w') : (flipped ? 'w' : 'b');
   }
 
   function userColor() {
     const me = loggedUser();
+    const flipped = isFlipped();
     const nodes = Array.from(document.querySelectorAll(
       '.player-component, .board-player-default, [class*="player-component"], .player-bottom, .player-top'
-    ));
+    )).filter(isVisible);
     if (me) {
       for (const n of nodes) {
         const name = playerNameFrom(n);
         if (name && name === me) {
-          const c = colorOfPlayerNode(n);
-          if (c) return c;
-          const isBottom = /player-bottom|board-layout-player-bottom/.test(n.className || '') ||
-                           !!n.closest('[class*="player-bottom"]');
-          if (isBottom) return isFlipped() ? 'b' : 'w';
-          return isFlipped() ? 'w' : 'b';
+          return colorOfPlayerNode(n) || colorFromPosition(n, flipped);
         }
       }
+      // Kimlik belli ama panele eşlenemedi: renk bilinmiyor.
+      // Yanlış renge "tahmin" yürütüp rakibe öneri üretmektense boş bırak.
+      return null;
     }
-    // Kullanıcı adı okunamadıysa: chess.com tahtayı oyuncunun rengine çevirir.
-    return isFlipped() ? 'b' : 'w';
+    // Kimlik okunamadı (misafir vb.): chess.com tahtayı oyuncunun rengine çevirir.
+    return flipped ? 'b' : 'w';
   }
 
   function turnFromClock() {
-    const el = document.querySelector('.clock-player-turn, .clock-component.clock-player-turn');
-    if (!el) return null;
-    const own = (el.className || '') + ' ' + (el.parentElement?.className || '');
-    if (/clock-black|-black\b|\bblack\b/.test(own)) return 'b';
-    if (/clock-white|-white\b|\bwhite\b/.test(own)) return 'w';
-    // aktif saatin kardeşi üzerinden
-    const box = el.closest('[class*="clock-black"], [class*="clock-white"]');
-    if (box) {
-      if (/clock-black/.test(box.className || '')) return 'b';
-      if (/clock-white/.test(box.className || '')) return 'w';
+    const els = document.querySelectorAll('.clock-player-turn, .clock-component.clock-player-turn');
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i];
+      if (!isVisible(el)) continue;
+      const own = (el.className || '') + ' ' + ((el.parentElement && el.parentElement.className) || '');
+      if (/clock-black|-black\b|\bblack\b/.test(own)) return 'b';
+      if (/clock-white|-white\b|\bwhite\b/.test(own)) return 'w';
+      // aktif saatin kardeşi üzerinden
+      const box = el.closest('[class*="clock-black"], [class*="clock-white"]');
+      if (box) {
+        if (/clock-black/.test(box.className || '')) return 'b';
+        if (/clock-white/.test(box.className || '')) return 'w';
+      }
     }
     return null;
   }
@@ -219,6 +400,7 @@
     if (!nodes.length) return null;
     let moves = 0;
     for (const n of nodes) {
+      if (!isVisible(n)) continue; // gizli sekmelerdeki eski oyunları sayma
       const san = (n.querySelector('.node-san, .san')?.textContent || '').trim();
       if (san && san !== '...') moves++;
     }
@@ -227,9 +409,17 @@
   }
 
   function clockMs(which) {
-    const root = which === 'b'
-      ? document.querySelector('.clock-black, [class*="clock-black"]')
-      : document.querySelector('.clock-white, [class*="clock-white"]');
+    const sels = which === 'b'
+      ? ['.clock-black', '[class*="clock-black"]']
+      : ['.clock-white', '[class*="clock-white"]'];
+    let root = null;
+    for (const sel of sels) {
+      const all = document.querySelectorAll(sel);
+      for (let i = 0; i < all.length; i++) {
+        if (isVisible(all[i])) { root = all[i]; break; }
+      }
+      if (root) break;
+    }
     if (!root) return null;
     const el = root.querySelector('.clock-time-monospace, .clock-time, [class*="clock-time"]') || root;
     const txt = (el.textContent || '').trim();
@@ -246,11 +436,12 @@
   }
 
   function gameOver() {
-    const modal = document.querySelector('.game-over-modal-content, .game-over-modal, .board-modal-container .game-over');
-    if (modal) {
-      const r = modal.getBoundingClientRect();
+    const modals = document.querySelectorAll('.game-over-modal-content, .game-over-modal, .board-modal-container .game-over');
+    for (let i = 0; i < modals.length; i++) {
+      const modal = modals[i];
+      if (!isVisible(modal)) continue; // gizli sekmedeki eski oyunun modal'ı sayılmaz
       const cs = getComputedStyle(modal);
-      if (r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none') return true;
+      if (cs.visibility !== 'hidden' && cs.display !== 'none') return true;
     }
     const el = boardEl();
     if (el && el.classList && (el.classList.contains('game-over') || el.classList.contains('board-game-over'))) return true;

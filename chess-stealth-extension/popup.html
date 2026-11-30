@@ -68,9 +68,17 @@
 
   <div class="body">
     <div class="row">
-      <label for="enabled">Otomatik oyna</label>
+      <label for="enabled">Etkin</label>
       <label class="switch">
         <input id="enabled" type="checkbox">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="row">
+      <label for="suggestOnly">Sadece öner (oynama)</label>
+      <label class="switch">
+        <input id="suggestOnly" type="checkbox" checked>
         <span class="slider"></span>
       </label>
     </div>
@@ -104,8 +112,10 @@
     </div>
 
     <div class="note">
-      Hamleler chrome.debugger üzerinden gerçek fare girdisi olarak gönderilir.
-      Sayfada hiçbir arayüz/global/depolama izi oluşmaz.
+      <b>Sadece öner</b> açıkken tahtaya hiçbir girdi gönderilmez; öneri araç
+      çubuğundaki rozette görünür (ör. <b>E2E4</b>). Hamleyi sen oynarsın.
+      Otomatik oynatma modunda hamleler chrome.debugger ile gerçek fare girdisi
+      olarak gider. Sayfada hiçbir arayüz/global/depolama izi oluşmaz.
     </div>
   </div>
 

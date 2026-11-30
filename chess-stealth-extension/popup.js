@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 
 const FIELDS = {
   enabled: { el: 'enabled', type: 'bool' },
+  suggestOnly: { el: 'suggestOnly', type: 'bool' },
   skill: { el: 'skill', type: 'int', suffix: '' },
   depth: { el: 'depth', type: 'int' },
   minDelayMs: { el: 'minDelay', type: 'int', label: 'minV', fmt: (v) => (v / 1000).toFixed(1) + ' sn' },

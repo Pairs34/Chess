@@ -14,6 +14,7 @@
 
 const DEFAULTS = {
   enabled: false,
+  suggestOnly: true,  // true: sadece rozette öner, tahtaya dokunma
   minDelayMs: 1400,
   maxDelayMs: 6500,
   skill: 15,          // Stockfish "Skill Level" 0..20
@@ -28,6 +29,8 @@ const TAB_STATE = new Map();
 const IN_FLIGHT = new Set();
 const MOVED_FEN = new Map();
 const ATTEMPTS = new Map();
+const PENDING = new Map();
+const BADGE = new Map();
 
 let settings = { ...DEFAULTS };
 let lastStatus = { text: 'bekliyor', move: '-', fen: '-', at: 0 };
@@ -56,6 +59,53 @@ async function loadSettings() {
   const got = await chrome.storage.local.get(null);
   settings = { ...DEFAULTS, ...got };
   return settings;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rozet (sadece öner modu)                                            */
+/* ------------------------------------------------------------------ */
+
+function badgeTextFor(uci) {
+  if (!uci || uci === '(none)') return '';
+  return String(uci).slice(0, 4).toUpperCase();
+}
+
+function setBadge(tabId, uci) {
+  const text = badgeTextFor(uci);
+  if (!text) { clearBadge(tabId); return; }
+  if (BADGE.get(tabId) === text) return;
+  BADGE.set(tabId, text);
+  chrome.action.setBadgeBackgroundColor({ tabId, color: '#2563eb' }).catch(() => {});
+  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+}
+
+function clearBadge(tabId) {
+  // Servis çalışanı yeniden başlarsa BADGE boşalır; bu yüzden yalnızca bu
+  // oturumda zaten temizlendiyse erken çık, aksi halde rozeti gerçekten sil.
+  if (BADGE.get(tabId) === '') return;
+  BADGE.set(tabId, '');
+  chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {});
+}
+
+function chessTabs() {
+  return chrome.tabs.query({ url: ['https://www.chess.com/*', 'https://*.chess.com/*'] });
+}
+
+function clearBadges() {
+  chessTabs().then((tabs) => {
+    for (const t of tabs) {
+      if (t.id != null) clearBadge(t.id);
+    }
+  }).catch(() => {});
+}
+
+function nudgeTabs() {
+  chessTabs().then((tabs) => {
+    for (const t of tabs) {
+      if (t.id == null) continue;
+      chrome.tabs.sendMessage(t.id, { type: 'nudge' }).catch(() => {});
+    }
+  }).catch(() => {});
 }
 
 /* ------------------------------------------------------------------ */
@@ -232,8 +282,11 @@ function thinkTime(state) {
 /* ------------------------------------------------------------------ */
 
 function uciToSquares(uci) {
-  if (!uci || uci.length < 4) return null;
-  return { from: uci.slice(0, 2), to: uci.slice(2, 4), promo: uci.length > 4 ? uci[4] : null };
+  if (typeof uci !== 'string') return null;
+  // Stockfish "0000" veya "(none)" döndürebilir; bunlar geçerli hamle değildir.
+  const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(uci);
+  if (!m) return null;
+  return { from: m[1], to: m[2], promo: m[3] || null };
 }
 
 async function askCoords(tabId, from, to) {
@@ -253,11 +306,14 @@ async function askState(tabId) {
 
 async function handleMove(tabId, state) {
   const key = tabId + '|' + state.fen;
-  if (IN_FLIGHT.has(tabId)) return;
+  if (IN_FLIGHT.has(tabId)) {
+    // Analiz sürerken gelen en güncel durumu sakla; bitince işlenecek.
+    PENDING.set(tabId, state);
+    return;
+  }
   IN_FLIGHT.add(tabId);
   try {
     if (MOVED_FEN.get(tabId) === state.fen) return;
-    await attach(tabId);
 
     log('analiz ediliyor', { fen: state.fen });
     const t0 = Date.now();
@@ -269,7 +325,22 @@ async function handleMove(tabId, state) {
       return;
     }
     const mv = uciToSquares(best.move);
-    if (!mv || best.move === '(none)') { log('hamle yok'); return; }
+    if (!mv || best.move === '(none)') {
+      clearBadge(tabId);
+      log('hamle yok');
+      return;
+    }
+
+    // Sadece öner: tahtaya hiçbir girdi gönderilmez, debugger bağlanmaz.
+    // Öneri tarayıcı rozetinde görünür; hamleyi kullanıcı kendi oynar.
+    if (settings.suggestOnly) {
+      setBadge(tabId, best.move);
+      MOVED_FEN.set(tabId, state.fen);
+      log('öneri: ' + best.move, { move: best.move, fen: state.fen });
+      return;
+    }
+
+    await attach(tabId);
 
     // Düşünme süresi: analiz süresi de bu sürenin içinde sayılır.
     const think = thinkTime(state);
@@ -339,6 +410,13 @@ async function handleMove(tabId, state) {
     }
   } finally {
     IN_FLIGHT.delete(tabId);
+    const next = PENDING.get(tabId);
+    if (next) {
+      PENDING.delete(tabId);
+      if (next.fen && next.fen !== MOVED_FEN.get(tabId)) {
+        handleMove(tabId, next).catch((e) => log('hata: ' + e.message));
+      }
+    }
   }
 }
 
@@ -354,9 +432,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const s = msg.state || {};
     TAB_STATE.set(tabId, s);
 
+    // Sıra bizde değilse, oyun bittiyse veya uzantı kapalıysa rozeti temizle.
+    if (!settings.enabled || !s.active || !s.myTurn) clearBadge(tabId);
+
     if (s.active && s.myTurn && s.fen && (s.changed || s.forced)) {
       if (settings.enabled && MOVED_FEN.get(tabId) !== s.fen) {
-        if (!s.visible || !s.focused) {
+        // Otomatik oynatma modunda odak kapısı korunur; sadece öner modunda
+        // sayfaya girdi gitmediği için arka planda analiz zararsızdır.
+        if (!settings.suggestOnly && (!s.visible || !s.focused)) {
           // Arka planda/odak dışında oynamak insan dışı bir örüntü; sıra
           // değişene kadar bekle (bir sonraki durum bildiriminde tekrar denenir).
           return true;
@@ -365,7 +448,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         handleMove(tabId, snapshot).catch((e) => log('hata: ' + e.message));
       }
     }
-    if (!s.active) {
+    if (!s.active || !s.myTurn) {
+      // Sıra rakipteyken biriken FEN'i bırakma: tekrar eden pozisyonlarda
+      // (üç kat tekrar) kullanıcı sırası geldiğinde yeniden analiz edilsin.
       MOVED_FEN.delete(tabId);
     }
     reply({ ok: true });
@@ -379,18 +464,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       for (const id of Array.from(ATTACHED)) detach(id);
       MOVED_FEN.clear();
       ATTEMPTS.clear();
+      clearBadges();
     } else {
       // Oyun ortasında açıldıysa mevcut pozisyon için hemen değerlendirme iste.
-      chrome.tabs.query({ url: ['https://www.chess.com/*', 'https://*.chess.com/*'] })
-        .then((tabs) => {
-          for (const t of tabs) {
-            if (t.id == null) continue;
-            chrome.tabs.sendMessage(t.id, { type: 'nudge' }).catch(() => {});
-          }
-        })
-        .catch(() => {});
+      nudgeTabs();
     }
-    log(settings.enabled ? 'aktif' : 'kapalı');
+    log(settings.enabled
+      ? (settings.suggestOnly ? 'aktif (sadece öner)' : 'aktif (otomatik)')
+      : 'kapalı');
     reply({ ok: true, enabled: settings.enabled });
     return true;
   }
@@ -401,8 +482,27 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
 
   if (msg.type === 'settings') {
-    settings = { ...settings, ...(msg.patch || {}) };
+    const patch = msg.patch || {};
+    const beforeSuggest = settings.suggestOnly;
+    settings = { ...settings, ...patch };
     chrome.storage.local.set(settings);
+
+    const modeChanged = Object.prototype.hasOwnProperty.call(patch, 'suggestOnly') &&
+      settings.suggestOnly !== beforeSuggest;
+    const engineChanged = ['skill', 'depth'].some((k) =>
+      Object.prototype.hasOwnProperty.call(patch, k));
+
+    if (modeChanged) {
+      MOVED_FEN.clear();
+      if (settings.suggestOnly) {
+        for (const id of Array.from(ATTACHED)) detach(id);
+      }
+      clearBadges();
+      nudgeTabs();
+    } else if (engineChanged) {
+      MOVED_FEN.clear();
+      nudgeTabs();
+    }
     reply({ ok: true, settings });
     return true;
   }
@@ -413,15 +513,19 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   TAB_STATE.delete(tabId);
   MOVED_FEN.delete(tabId);
   IN_FLIGHT.delete(tabId);
-  ATTEMPTS.clear();
+  PENDING.delete(tabId);
+  BADGE.delete(tabId);
+  for (const key of Array.from(ATTEMPTS.keys())) {
+    if (key.startsWith(tabId + '|')) ATTEMPTS.delete(key);
+  }
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  loadSettings().then(() => log('kuruldu'));
+  loadSettings().then(() => log('kuruldu')).catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  loadSettings().then(() => log('başladı'));
+  loadSettings().then(() => log('başladı')).catch(() => {});
 });
 
-loadSettings().then(() => log('hazır'));
+loadSettings().then(() => log('hazır')).catch(() => {});

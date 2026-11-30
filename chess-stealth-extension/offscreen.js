@@ -17,7 +17,7 @@ worker.onmessage = (ev) => {
   const line = typeof ev.data === 'string' ? ev.data : '';
   if (!line) return;
 
-  if (line === 'readyok') { ready = true; return; }
+  if (line === 'readyok') { ready = true; drain(); return; }
   if (!pending) return;
 
   if (line.startsWith('bestmove')) {
@@ -47,7 +47,7 @@ worker.postMessage('isready');
 worker.postMessage('ucinewgame');
 
 function drain() {
-  if (busy || !queue.length) return;
+  if (!ready || busy || !queue.length) return;
   const job = queue.shift();
   busy = true;
 

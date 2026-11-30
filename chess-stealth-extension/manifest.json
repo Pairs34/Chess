@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Sessiz Satranç",
-  "version": "2.0",
+  "version": "2.1",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "description": "chess.com üzerinde insan benzeri hamle üretimi. Sayfada iz bırakmaz.",
+  "description": "chess.com üzerinde hamle önerisi (varsayılan) veya gerçek fare girdisiyle otomatik oynatma. Sayfada iz bırakmaz.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "debugger", "offscreen"],
   "content_security_policy": {

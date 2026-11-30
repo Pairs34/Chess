@@ -4,28 +4,39 @@ Bu belge, `chess-autoplay-extension`'ın neden yakalandığını chess.com istem
 bulunan kanıtlarla açıklar ve `chess-stealth-extension`'ın her bir tespit vektörünü
 nasıl ortadan kaldırdığını eşler.
 
-Kaynak incelemesi `docs/analysis-data/` altındaki paketlenmiş istemci dosyalarına dayanır
-(`/r2/client-packages/play/.../play.js`, `shared.*.chunk.js`, `monitor-game-worker.*.js`).
+Kaynak incelemesi `docs/analysis-data/` altındaki eski paketlere ve 2026-11-28'de
+canlı chess.com'dan indirilen `play 2026.11.7` dosyalarına dayanır (`play.js`,
+`shared.eager.*.chunk.js`, `fair-play.*.chunk.js`, `client-events.*.chunk.js`,
+`monitor-game-worker.*.chunk.js`).
 
 ---
 
 ## 1. Eklenti taraması (statik parmak izi)
 
 Sayfa HTML'ine gömülen `window.chesscom.featuresConfig.fp_chrome_extension_list`
-ile `play.js` içindeki sabit `OC` listesi birleştirilir. Her kayıt dört probe tipinden
-birini kullanır:
+ile `play.js` içindeki yerleşik `Nw()` listesi birleştirilir. Her kayıt altı probe
+tipinden birini kullanır:
 
 | Probe | Nasıl çalışır | Ne zaman eşleşir |
 |---|---|---|
-| `domElement` | CSS seçicileri `querySelectorAll` ile aranır | Seçicilerin **tümü** varsa |
+| `domElement` | CSS seçicileri `querySelectorAll` ile aranır; `shadowHost` verilirse gölge kökünde | Seçicilerin **tümü** varsa |
 | `globalVariable` | `"<ad>" in window` | Değişken sayfaya sızmışsa |
 | `storage` | `localStorage`/`sessionStorage` anahtar varlığı | Anahtar yazılmışsa (chess.com okuduktan sonra **siler**) |
 | `uri` | `fetch("chrome-extension://<id>/<yol>")` | Uzantı `web_accessible_resources` ile dosya sunuyorsa |
+| `computedStyle` | Seçiciyle eşleşen elemanların hesaplanmış CSS değeri | Değer boş değilse veya `contains` alt dizesini içeriyorsa |
+| `fontFace` | `document.fonts` içinde aile/ağırlık eşleşmesi | Sayfaya o font eklenmişse |
+
+Canlı `play.js` (2026.11.7) ile doğrulananlar:
+
+- Yerleşik `Nw()` listesi 23 kayıt (`CE_1`…`CE_32`).
+- `fp_chrome_extension_list` 20 kayıt (`FX_3`…`FX_29`); hepsi `domElement`.
+- `computedStyle` ve `fontFace` yürütücüleri mevcut; bu listelerde henüz kullanılmıyor.
 
 Tarama yalnızca **window focus** (2 saniye debounce), oyun başlangıcı ve oyun sonunda
-çalışır; sürekli değildir. Eşleşen her kayıt `detectedExtensions` dizisine eklenir ve
-`detectedExtensions.join(';')` olarak hamle metadata'sındaki `CM_21` (`browserExtension`)
-alanına yazılır.
+çalışır; sürekli değildir. Eşleşen her kayıt `detectedExtensions` dizisine eklenir;
+ardından `web_play_session_events` açıksa `client-events` `SessionService.Report`
+(`id`, `code`, `kind`, `gameId`), değilse fair-play `RecordMetric`
+(`extensionId`, `name`, `type`, `gameId`) çağrısıyla sunucuya bildirilir.
 
 ### Eski eklenti neden yakalandı
 
@@ -48,26 +59,27 @@ Yani yakalanma "şüpheli davranış"tan değil, **sayfada bıraktığı izlerde
 
 ---
 
-## 2. Hamle metadata'sı (`CM_6` … `CM_21`)
+## 2. Hamle ve olay metadata'sı
 
-Hamle gönderilirken `shared.*.chunk.js` içindeki `q()` fonksiyonu bir metadata nesnesi
-üretir. Kritik alanlar:
+Canlı istemcide fair-play ve client-events servisleri protobuf ile çalışır
+(`fair-play.9baeb7cd.DEDIUYhaTE.chunk.js`, `client-events.9d02144d.NKHJ_upU9i.chunk.js`):
 
-- **`CM_8` = `EventTrusted === false`** → en güçlü ve en ucuz sinyal.
-- **`CM_21` = `browserExtension`** → tespit edilen eklenti adları.
-- `CM_6`/`CM_7`/`CM_9`…: pointer olay sayıları, süre, koordinatlar, `pointerId`,
-  `getCoalescedEvents` uzunluğu, tuş/fare düğmesi tutarlılığı.
-- `clockms` alanı ayrıca sağlama toplamı gibi doğrulanır.
+- `RecordMetricRequest`: `extension_id`, `name`, `type`, `game_id`.
+- `ReportRequest`: `id`, `code`, `kind`, `game_id`.
+- `RecordAMRequest`: `game_id`, `ply`, `time_control`, `fen`, `untrusted_event_name`,
+  `user_rating`, `is_rated`, `tournament_id`, `move_number`.
+- `TrackRequest`: aynı alanlar + `event`.
 
-Fair-play eklentisi (`shared_eager_C7rCrEd_Jx.js` içindeki `tUe()` ve `$He` sarmalayıcısı)
-varsayılan olarak `eventTrusted: true`, `blurCount: 0` ve sıfırlanmış zamanlama değerleri
-yazar; `$He` `move` çağrısını `run: "before"` ile sarıp bu istatistikleri `ac` olarak enjekte eder.
+`untrusted_event_name`, board bileşeninin `monitorUntrustedEvents` prop'u açıkken
+`!event.isTrusted` olan pointer olaylarını `FairPlay.UntrustedUserEvent` olarak
+yayınlamasıyla dolar. Eski `CM_8` / `EventTrusted` ve `CM_21` / `browserExtension`
+adlandırması bu protobuf alanlarına karşılık gelir; canlı kodda string olarak geçmez.
 
 ### Eski eklenti neden yakalandı
 
 `content.js` içindeki `dispatchPointerChain` / `fireBoardPointer` fonksiyonları
 `new PointerEvent(...)` ile **sentetik** olaylar üretiyordu. Tarayıcı bu olaylarda
-`isTrusted` değerini `false` yapar; chess.com bunu doğrudan `CM_8` olarak gönderir.
+`isTrusted` değerini `false` yapar; chess.com bunu `untrusted_event_name` olarak gönderir.
 Ayrıca `inject.js` sayfa JS'ini yamalayarak (Array.concat, IndexedDB, fetch) bu sinyali
 gizlemeye çalışıyordu; yamalar hem yeni parmak izleri bırakıyor hem de telemetri
 akışını bozduğu için `SystemClockHanging` benzeri anormallikler üretiyordu.
@@ -98,7 +110,76 @@ olarak `script-src 'self' 'wasm-unsafe-eval'` eklendi; bu olmadan WASM derlemesi
 
 ---
 
-## 4. Davranışsal izler
+## 4. Tahta okuma ve kullanıcı rengi
+
+`content.js` tahtayı DOM'dan okur: taşlar `.piece` elemanlarıdır, kare sınıfı
+`square-<dosya><sıra>` biçimindedir ve bu sınıf **mutlak** koordinattır
+(`square-11` = a1, `square-88` = h8); tahta çevrildiğinde bile değişmez
+(`shared.eager` içindeki `TR()`: `square-${file}${rank}`). FEN üretimi bu
+yüzden tahta yönünden bağımsızdır.
+
+Sıra (`turn`), `clock-player-turn` sınıflı saatin `clock-white`/`clock-black`
+renginden okunur.
+
+### Kullanıcı rengi ve "üstte oynama" hatası
+
+Canlı istemcide (`play.js`, `cN` bileşeni) oyuncu panelinin rengi şöyle türetilir:
+
+```js
+renk = konum === 'top' ? (flipped ? beyaz : siyah) : (flipped ? siyah : beyaz)
+```
+
+Yani panel konumu + tahta yönü rengi belirler; paneller tahta çevrildiğinde
+**yer değiştirir**. Ayrıca `Uzt()` içindeki `board.white_always_on_bottom` ayarı
+tahtayı hiç çevirmez; bu ayar açıkken siyahla oynayan kullanıcı **üstte**,
+tahta **çevrilmemiş** olur.
+
+Eski mantık kimliği okuyamadığında "chess.com tahtayı oyuncunun rengine çevirir"
+varsayımıyla `flipped ? 'b' : 'w'` dönüyordu; bu, üstte oynayan kullanıcıda
+**alttaki oyuncunun (rakibin) rengini** veriyordu → öneriler rakip için
+üretiliyordu ("sanki rakip benmişim gibi hamle öneriyor" belirtisi).
+
+Yeni mantık:
+
+1. **Kimlik** (`loggedUser`): sunucunun gömdüğü satır içi script taranır. ISOLATED
+   world sayfa globalini göremez ama script'in metnini DOM'dan okuyabilir. Çözülen
+   formlar: `context.user = {...}`, `window.context = {...}`, gerçek sayfadaki
+   bütünsel `context = {...}` ve kaçışlı `context.user = JSON.parse('\u007B...')`.
+   Kullanıcı adı `[A-Za-z0-9_.-]{2,50}` ile doğrulanır. DOM yedekleri (nav linkleri)
+   yalnızca oyuncu panelleri **dışındaki** linklerden okunur; yeni istemcide panel
+   kullanıcı adları da `user-username-component` sınıfı taşıdığından ilk panel linki
+   (üstteki oyuncu) yanlışlıkla kimlik sanılıyordu.
+2. **Panel eşleşmesi** (`playerNameFrom`): `[data-user-block-part="username"]`,
+   `[data-test-element="user-tagline-username"]`, `a[href*="/member/"]`,
+   `[data-username]`, `.user-username-component`, `.player-username`.
+3. **Renk**: önce panel içindeki saatin `clock-white`/`clock-black` sınıfı
+   (theatre modunda `clock-arrow … white/black`), yoksa chess.com'un kendi
+   formülü (konum + yön).
+4. Kimlik belli ama hiçbir panele eşleşmezse **tahmin yürütülmez** (`null`);
+   `myTurn` false kalır, rozet gösterilmez. Kimliğin hiç okunamadığı misafir
+   oyunlarında eski varsayım (tahta oyuncuya çevrilir) korunur.
+
+### Çoklu oyun sekmesi sızıntısı
+
+chess.com oyunları **sekme** olarak tutar; biten maçın tahtası ve oyuncu panelleri
+DOM'da gizli kalır. `querySelector` ilk eşleşmeyi döndürdüğü için önceki maçın
+(kullanıcının üstte olduğu) panelleri ve çevrilmiş tahtası sonraki maça sızıyordu:
+"önceki maç üstte oynadıysam, sonraki maçta beni hâlâ üstte sanıyor" belirtisi.
+
+Düzeltme: **tüm okumalar görünür oyuna kapsamlandı** — `boardEl()` görünür
+tahtayı seçer; `userColor`, `turnFromClock`, `clockMs`, `turnFromMoveList` ve
+`gameOver` görünür olmayan (0×0 dikdörtgen) elemanları yok sayar. Böylece
+gizli sekmelerdeki eski oyunların yönü, saati ve panelleri aktif oyunun tespitine
+karışmaz.
+
+Doğrulama: `tests/scratch/board-orientation-test.js` — üstte siyah / düz tahta,
+üstte beyaz / çevrili tahta, misafir fallback, eşleşmeyen kimlik, gizli eski maç +
+görünür yeni maç, kaçışlı ve bütünsel context formları, panel linklerinin kimlik
+sayılmaması senaryoları.
+
+---
+
+## 5. Davranışsal izler
 
 Tespit yalnızca statik parmak iziyle sınırlı değil; fair-play istatistikleri hamle
 zamanlamasını ve odak durumunu da toplar.
@@ -115,11 +196,23 @@ zamanlamasını ve odak durumunu da toplar.
 `blurCount`'un artması, "sekme arkada ama hamle geliyor" örüntüsünü doğurur; odak
 kapısı bunu engeller.
 
+### Sadece öner modu (varsayılan)
+
+Uzantı tahtaya hiçbir olay göndermez; yalnızca okur ve en iyi hamleyi araç çubuğu
+rozetine yazar. `chrome.debugger` bağlanmaz, sentetik olay üretilmez. Bu nedenle
+zamanlama, sürükleme ve odak örüntüleri **kullanıcının kendi girdisidir**; fair-play
+istatistikleri gerçek insan verisiyle dolar. Rozet tarayıcı arayüzüdür, sayfa DOM'u
+değildir; hiçbir probe tarafından görülemez.
+
 ---
 
-## 5. Telemetri ve ağ katmanı
+## 6. Telemetri ve ağ katmanı
 
 - Uç noktalar: `client-metrics-cf.chess.com/play`, `.../play/check-required-games`.
+- `play_game_monitor` (canlı feature listesinde açık) IndexedDB + worker üzerinden
+  oyun olaylarını (`GameStart`, `PublishMove`, `ConfirmMove`, `OpponentMove`,
+  `GameOver`…) toplar; `play_game_monitor_send_metrics_*` feature'ları veya rastgele
+  örnekleme açıksa `client-metrics-cf.chess.com/play` adresine gönderir.
 - `check-required-games` her oyun için `requiredGames` döner; worker olayları
   `acceptedEvents` gelene kadar saklar. Bu nedenle telemetriyi **engellemek** yanlış
   stratejidir: istekler yeniden denenir, olaylar birikir, sunucu tarafında eksik veri
@@ -134,7 +227,7 @@ etkindir; üretim yolu `performance_tracking` IndexedDB hattıdır.
 
 ---
 
-## 6. Doğrulama
+## 7. Doğrulama
 
 `tests/scratch/` altındaki masa testleri (yerel, chess.com'a istek atmaz):
 
@@ -153,11 +246,11 @@ sentetik olay, sıfır sayfa depolaması, sıfır uzantı kaynağı.
 
 ---
 
-## 7. Kalan riskler
+## 8. Kalan riskler
 
-1. **`chrome.debugger` bilgi çubuğu.** Chrome, hata ayıklayıcı bağlandığında
-   "… started debugging this browser" çubuğunu gösterir. Bu tarayıcı arayüzüdür,
-   sayfa JS'i bunu göremez; ancak kullanıcı ekranında görünür.
+1. **`chrome.debugger` bilgi çubuğu.** Yalnızca otomatik oynatma modunda, hata
+   ayıklayıcı bağlandığında "… started debugging this browser" çubuğu görünür.
+   Bu tarayıcı arayüzüdür, sayfa JS'i bunu göremez; sadece öner modunda hiç bağlanmaz.
 2. **Hesap geçmişi.** Eski eklentiyle oynanmış oyunlar sunucuda duruyorsa, yeni sürüm
    geçmişi geriye dönük temizlemez. Temiz bir hesapla doğrulama önerilir.
 3. **Motor gücü.** Skill Level 15–20 arası, insan dağılımının üst ucudur; çok yüksek
